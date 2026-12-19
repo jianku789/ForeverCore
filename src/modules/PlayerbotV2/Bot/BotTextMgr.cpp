@@ -13,10 +13,12 @@
 #include "BotBridge.h"
 #include "Raid/RaidVoice.h"
 #include "../Fleet/BotPool.h"
+#include "../Fleet/OwnerRegistry.h"
 #include "../Services.h"
 #include "../Threading/IntentQueue.h"
 #include "../Util/ConfigReader.h"
 
+#include "CharacterCache.h"
 #include "Config.h"
 #include "Creature.h"
 #include "CreatureData.h"
@@ -57,6 +59,7 @@ BotTextMgr& BotTextMgr::instance()
 void BotTextMgr::Load()
 {
     enabled_           = sConfigMgr->GetBoolDefault("Playerbot.Chatter.Enabled", true, true);
+    quest_reports_enabled_ = sConfigMgr->GetBoolDefault("Playerbot.Chatter.QuestReports.Enabled", true, true);
     chance_scale_      = std::max(0.0f, sConfigMgr->GetFloatDefault("Playerbot.Chatter.ChanceScale", 1.0f, true));
     group_cooldown_ms_ = uint32(std::max(0, sConfigMgr->GetIntDefault("Playerbot.Chatter.GroupCooldownMs", 20000, true)));
     bot_cooldown_ms_   = uint32(std::max(0, sConfigMgr->GetIntDefault("Playerbot.Chatter.BotCooldownMs", 60000, true)));
@@ -344,6 +347,56 @@ bool GroupHasRealPlayer(Player const* bot)
             return true;
     }
     return false;
+}
+
+// The owner's own companions, and the owner's other characters, when they are in the bot's party.
+// GroupHasRealPlayer above only answers whether an audience exists; this decides whether this bot
+// belongs to that audience's account. Owner binding covers the companion roster; the character
+// account covers playing one's own alt alongside the bot.
+bool IsOwnerInParty(Player const* bot)
+{
+    Group const* group = bot->GetGroup();
+    if (!group)
+        return false;
+
+    OwnerBinding const binding = Services::Owners().GetOwner(BotId(bot->GetGUID().GetCounter()));
+    uint32 const bot_account = sCharacterCache->GetCharacterAccountIdByGuid(bot->GetGUID());
+    for (GroupReference const& ref : group->GetMembers())
+    {
+        Player const* member = ref.GetSource();
+        if (!member || member == bot || !member->GetSession() || member->GetSession()->IsBot())
+            continue;
+        uint32 const account = member->GetSession()->GetAccountId();
+        if (!account)
+            continue;
+        if ((binding.account_id != 0 && binding.account_id == account) ||
+            (bot_account != 0 && bot_account == account))
+            return true;
+    }
+    return false;
+}
+
+// Fixed Chinese quest notices. ASCII hex escapes keep the literals UTF-8 on every compiler:
+//   name: accepted quest "title"
+//   name: quest "title" all objectives complete, ready to turn in
+//   name: quest "title" failed, timer ended
+//   name: handed in quest "title"
+std::string QuestReportText(std::string const& name, QuestStatus status, std::string const& title)
+{
+    switch (status)
+    {
+        case QUEST_STATUS_INCOMPLETE:
+            return name + "\xEF\xBC\x9A\xE5\xB7\xB2\xE6\x8E\xA5\xE5\x8F\x96\xE4\xBB\xBB\xE5\x8A\xA1\xE3\x80\x8A" + title + "\xE3\x80\x8B";
+        case QUEST_STATUS_COMPLETE:
+            return name + "\xEF\xBC\x9A\xE4\xBB\xBB\xE5\x8A\xA1\xE3\x80\x8A" + title
+                + "\xE3\x80\x8B\xE5\x85\xA8\xE9\x83\xA8\xE7\x9B\xAE\xE6\xA0\x87\xE5\xAE\x8C\xE6\x88\x90\xEF\xBC\x8C\xE5\x8F\xAF\xE4\xBB\xA5\xE4\xBA\xA4\xE4\xBB\x98";
+        case QUEST_STATUS_FAILED:
+            return name + "\xEF\xBC\x9A\xE4\xBB\xBB\xE5\x8A\xA1\xE3\x80\x8A" + title + "\xE3\x80\x8B\xE5\xA4\xB1\xE8\xB4\xA5\xE8\xAE\xA1\xE6\x97\xB6\xE7\xBB\x93\xE6\x9D\x9F";
+        case QUEST_STATUS_REWARDED:
+            return name + "\xEF\xBC\x9A\xE5\xB7\xB2\xE4\xBA\xA4\xE8\xBF\x98\xE4\xBB\xBB\xE5\x8A\xA1\xE3\x80\x8A" + title + "\xE3\x80\x8B";
+        default:
+            return {};
+    }
 }
 
 // A raid of more than 15 talks with one voice (Bot/Raid/RaidVoice.h): forty bots each on their own chatter cooldown was spam (ike3's
@@ -661,8 +714,17 @@ void OnQuestStatusChange(Player* bot, uint32 quest_id)
     Quest const* quest = sObjectMgr->GetQuestTemplate(quest_id);
     if (!quest)
         return;
-    TextPlaceholders ph{ { "%quest_link", QuestLink(bot, quest) } };
     std::string const title = quest->GetLogTitle();
+    if (BotTextMgr::instance().QuestReportsEnabled() && IsOwnerInParty(bot))
+    {
+        // Guaranteed status notice for the owner: no personality gate, random roll, cooldown,
+        // raid voice window, bridge hand-off or model latency. Always a party line, never raid.
+        std::string text = QuestReportText(bot->GetName(), status, title.empty() ? ("#" + std::to_string(quest_id)) : title);
+        if (!text.empty())
+            PushChat(bot->GetGUID().GetCounter(), ChatIntent{ PartyChatIntent{ std::move(text) } }, 0);
+        return;
+    }
+    TextPlaceholders ph{ { "%quest_link", QuestLink(bot, quest) } };
     std::string detail;
     switch (status)
     {

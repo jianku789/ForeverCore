@@ -20,6 +20,8 @@
 //   Playerbot.Chatter.ChanceScale   1.0   multiplies every per-key chance (0.5 = half as chatty)
 //   Playerbot.Chatter.GroupCooldownMs 20000  minimum gap between two unsolicited lines in one group
 //   Playerbot.Chatter.BotCooldownMs   60000  minimum gap between two unsolicited lines from one bot
+//   Playerbot.Chatter.QuestReports.Enabled 1  guaranteed fixed party notices when an owner's bot
+//                                             accepts, completes, fails or hands in a quest
 //
 // SpeechTick (below) is the per-tick side, run by the bot worker from the snapshot: ike3's SayStrategy
 // combat callouts for companions (critical / low health, low mana, out of ammo, the tank's taunt
@@ -88,6 +90,7 @@ public:
     void Load();
 
     bool   Enabled() const        { return enabled_; }
+    bool   QuestReportsEnabled() const { return quest_reports_enabled_; }
     uint32 GroupCooldownMs() const { return group_cooldown_ms_; }
     uint32 BotCooldownMs() const   { return bot_cooldown_ms_; }
     size_t Count() const           { return count_; }
@@ -146,6 +149,7 @@ private:
     std::unordered_map<std::string, float>            chance_;
     size_t count_ = 0;
     bool   enabled_ = true;
+    bool   quest_reports_enabled_ = true;
     float  chance_scale_ = 1.0f;
     uint32 group_cooldown_ms_ = 20000;
     uint32 bot_cooldown_ms_ = 60000;

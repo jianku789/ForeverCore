@@ -1955,7 +1955,11 @@ PlayerbotV2.Threat.PartyPullDelayMs   = 2000
 #                    several phrasings and a per-bot writing style. 0 = the older keyword replies only.
 #   GroupCooldownMs  minimum gap between two loot/quest/kill remarks in one group.
 #   BotCooldownMs    minimum gap between two such remarks from the same bot.
+#   QuestReports.Enabled 1 = a bot owned by an account represented in its party reports accepting,
+#                    completing, failing and handing in a quest as a fixed Chinese party line,
+#                    regardless of chatter chance or cooldown. 0 = only the chance-gated remarks above.
 Playerbot.Chatter.Enabled         = 1
+Playerbot.Chatter.QuestReports.Enabled = 1
 Playerbot.Chatter.ChanceScale     = 1.0
 Playerbot.Chatter.Conversation    = 1
 Playerbot.Chatter.GroupCooldownMs = 20000
