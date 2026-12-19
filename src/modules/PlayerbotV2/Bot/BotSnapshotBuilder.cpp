@@ -5727,6 +5727,31 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
     // uses IsWithinDist; a unit can be accepted by one, the other, or neither.
     // We therefore collect ALL units (accept-all check) and re-apply both real
     // checks per unit rather than assuming partition-by-friendliness.
+    // Quest-facing creature index. nearby_friends is a nearest-12, friendly-only
+    // combat list; using it as the quest-giver index drops valid enders when a
+    // crowd of players/pets is closer, or when reputation rules allow interacting
+    // with a non-friendly NPC. Collect eligible quest givers from the same
+    // already-visited cell set, without changing the combat list's membership.
+    thread_local std::vector<Creature*> scratch_nearby_quest_givers;
+    scratch_nearby_quest_givers.clear();
+    scratch_nearby_quest_givers.reserve(64);
+    constexpr size_t kMaxNearbyQuestGivers = 64;
+    auto is_nearby_quest_giver = [p](Creature* c) -> bool
+    {
+        if (!c || !c->IsAlive() || !c->IsInWorld() || c->GetMap() != p->GetMap())
+            return false;
+        if (!p->InSamePhase(c))
+            return false;
+        if (!(uint32(c->GetNpcFlags()) & uint32(UNIT_NPC_FLAG_QUESTGIVER)))
+            return false;
+        if (!c->GetCharmerGUID().IsEmpty())
+            return false;
+        if (!c->IsInteractionAllowedWhileHostile() && c->GetReactionTo(p) <= REP_UNFRIENDLY)
+            return false;
+        if (c->IsInCombat() && !c->IsInteractionAllowedInCombat())
+            return false;
+        return true;
+    };
     {
         // A battleground bot sees enemies further out (BgTargetPick::kBgEngageRange) so its engage rules can open on a player from afar.
         float const SCAN_RADIUS = p->InBattleground() ? ::Playerbot::BgTargetPick::kBgEngageRange : 40.0f;
@@ -5750,10 +5775,14 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
         scratch_friends_tl().reserve(64);
         Trinity::AnyUnfriendlyUnitInObjectRangeCheck u_check(p, p, SCAN_RADIUS);
         Trinity::AnyFriendlyUnitInObjectRangeCheck    f_check(p, p, SCAN_RADIUS, /*playerOnly*/ false);
+        Trinity::AnyUnitInObjectRangeCheck            qg_check(p, SCAN_RADIUS);
         for (Unit* t : scratch_all)
         {
             if (u_check(t)) scratch_enemies_tl().push_back(t);
             if (f_check(t)) scratch_friends_tl().push_back(t);
+            if (Creature* c = t->ToCreature())
+                if (qg_check(c) && is_nearby_quest_giver(c))
+                    scratch_nearby_quest_givers.push_back(c);
         }
     }
 
@@ -6293,6 +6322,40 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
         }
     }
 
+    // Creature quest givers/enders for all quest-facing snapshot consumers.
+    // Nearest-first and independently capped so a dense crowd cannot evict a
+    // quest ender and a large cluster cannot grow this list without bound.
+    {
+        auto const dist2 = [p](Creature* c)
+        {
+            float const dx = c->GetPositionX() - p->GetPositionX();
+            float const dy = c->GetPositionY() - p->GetPositionY();
+            return dx * dx + dy * dy;
+        };
+        std::sort(scratch_nearby_quest_givers.begin(), scratch_nearby_quest_givers.end(),
+                  [&dist2](Creature* a, Creature* b) { return dist2(a) < dist2(b); });
+        if (scratch_nearby_quest_givers.size() > kMaxNearbyQuestGivers)
+            scratch_nearby_quest_givers.resize(kMaxNearbyQuestGivers);
+        auto& givers = snap->quest_discovery.nearby_quest_givers;
+        givers.reserve(scratch_nearby_quest_givers.size());
+        for (Creature* c : scratch_nearby_quest_givers)
+        {
+            NearbyUnit u{};
+            u.guid        = c->GetGUID();
+            u.entry       = c->GetEntry();
+            u.level       = c->GetLevelForTarget(p);
+            u.hp          = c->GetHealth();
+            u.max_hp      = c->GetMaxHealth();
+            u.x           = c->GetPositionX();
+            u.y           = c->GetPositionY();
+            u.z           = c->GetPositionZ();
+            u.o           = c->GetOrientation();
+            u.combat_reach = c->GetCombatReach();
+            u.npc_flags   = uint32(c->GetNpcFlags());
+            givers.push_back(u);
+        }
+    }
+
     // ---- Hub-aware extended quest-giver scan ----
     // The 40y nearby_friends scan above caps at 12 entries, sorted by
     // distance — fine for healing / buff targeting, but it loses the
@@ -6382,6 +6445,9 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
                 seen.reserve(snap->combat.nearby_friends.size() + 16);
                 for (auto const& nf : snap->combat.nearby_friends)
                     seen.insert(nf.guid);
+                std::unordered_set<ObjectGuid> qg_seen;
+                for (auto const& qg : snap->quest_discovery.nearby_quest_givers)
+                    qg_seen.insert(qg.guid);
 
                 // Both quest givers AND trainers — the
                 // idle:travel_to_trainer rule needs trainer-flagged NPCs
@@ -6393,24 +6459,46 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
                 constexpr size_t kMaxAppend = 64;
                 for (Creature* c : creatures)
                 {
-                    if (!c || appended >= kMaxAppend) break;
-                    if (!c->IsAlive()) continue;
-                    if (!(uint32(c->GetNpcFlags()) & kQuestGiverFlagMask)) continue;
-                    if (seen.count(c->GetGUID())) continue;
-                    NearbyUnit u{};
-                    u.guid      = c->GetGUID();
-                    u.entry     = c->GetEntry();
-                    u.level     = c->GetLevelForTarget(p);   // per-viewer scaled level
-                    // hp/max_hp/victim left at 0 — healing rules require
-                    // populated hp and skip these entries naturally.
-                    u.x         = c->GetPositionX();
-                    u.y         = c->GetPositionY();
-                    u.z         = c->GetPositionZ();
-                    u.o         = c->GetOrientation();
-                    u.npc_flags = uint32(c->GetNpcFlags());
-                    snap->combat.nearby_friends.push_back(u);
-                    seen.insert(c->GetGUID());
-                    ++appended;
+                    if (!c) continue;
+                    uint32 const npc_flags = uint32(c->GetNpcFlags());
+                    if (appended < kMaxAppend && c->IsAlive() && (npc_flags & kQuestGiverFlagMask) &&
+                        !seen.count(c->GetGUID()))
+                    {
+                        NearbyUnit u{};
+                        u.guid      = c->GetGUID();
+                        u.entry     = c->GetEntry();
+                        u.level     = c->GetLevelForTarget(p);   // per-viewer scaled level
+                        // hp/max_hp/victim left at 0 — healing rules require
+                        // populated hp and skip these entries naturally.
+                        u.x         = c->GetPositionX();
+                        u.y         = c->GetPositionY();
+                        u.z         = c->GetPositionZ();
+                        u.o         = c->GetOrientation();
+                        u.npc_flags = npc_flags;
+                        snap->combat.nearby_friends.push_back(u);
+                        seen.insert(c->GetGUID());
+                        ++appended;
+                    }
+                    auto& givers = snap->quest_discovery.nearby_quest_givers;
+                    if ((npc_flags & uint32(UNIT_NPC_FLAG_QUESTGIVER)) &&
+                        givers.size() < kMaxNearbyQuestGivers && !qg_seen.count(c->GetGUID()) &&
+                        is_nearby_quest_giver(c))
+                    {
+                        NearbyUnit u{};
+                        u.guid         = c->GetGUID();
+                        u.entry        = c->GetEntry();
+                        u.level        = c->GetLevelForTarget(p);
+                        u.hp           = c->GetHealth();
+                        u.max_hp       = c->GetMaxHealth();
+                        u.x            = c->GetPositionX();
+                        u.y            = c->GetPositionY();
+                        u.z            = c->GetPositionZ();
+                        u.o            = c->GetOrientation();
+                        u.combat_reach = c->GetCombatReach();
+                        u.npc_flags    = npc_flags;
+                        givers.push_back(u);
+                        qg_seen.insert(c->GetGUID());
+                    }
                 }
             }
         }
@@ -8205,13 +8293,13 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
                     goal_is_quest = true;
                 }
             }
-            // Fallback: nearest quest_turnin's giver position (if that NPC
-            // is in nearby_friends — only those are positioned).
+            // Fallback: nearest quest_turnin's giver position from the
+            // dedicated quest-giver index (independent of the combat cap).
             if (!has_goal && !snap->quest_discovery.quest_turnins.empty())
             {
                 for (auto const& tin : snap->quest_discovery.quest_turnins)
                 {
-                    for (auto const& u : snap->combat.nearby_friends)
+                    for (auto const& u : snap->quest_discovery.nearby_quest_givers)
                     {
                         if (u.guid != tin.giver) continue;
                         goal_map = p->GetMapId();
@@ -9399,8 +9487,13 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
                     }
                     case QUEST_OBJECTIVE_TALKTO:
                     {
-                        for (auto const& u : snap->combat.nearby_friends)
+                        for (auto const& u : snap->quest_discovery.nearby_quest_givers)
                             if (u.entry == uint32(o.object_id))
+                                record(u.guid, u.x, u.y, o.object_id);
+                        // Quest givers are covered above. Keep ordinary friendly
+                        // TALKTO targets (non-givers) from the combat list.
+                        for (auto const& u : snap->combat.nearby_friends)
+                            if (!(u.npc_flags & uint32(UNIT_NPC_FLAG_QUESTGIVER)) && u.entry == uint32(o.object_id))
                                 record(u.guid, u.x, u.y, o.object_id);
                         break;
                     }
@@ -9580,8 +9673,8 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
     }
 
     // ---- Quest turn-ins (resolve nearby givers for complete quests) ----
-    // Walks nearby_friends + nearby_objects on the world thread (where
-    // we have safe access to the live Creature / GameObject ptrs) and
+    // Walks the dedicated nearby_quest_givers + nearby_objects on the world
+    // thread (where we have safe access to the live Creature / GameObject ptrs) and
     // tags each (giver, quest_id) pair where the giver accepts the quest's
     // turn-in. Lets bot logic in worker threads emit complete_quest with the
     // pre-resolved guid rather than guessing per-NPC.
@@ -9606,7 +9699,7 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
                         }
                 }
             };
-            for (auto const& u : snap->combat.nearby_friends) check_unit(u.guid);
+            for (auto const& u : snap->quest_discovery.nearby_quest_givers) check_unit(u.guid);
             for (auto const& o : snap->world_objects.nearby_objects)
             {
                 if (o.go_type != GAMEOBJECT_TYPE_QUESTGIVER) continue;
@@ -9888,7 +9981,7 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
                 snap->quest_discovery.quest_offers.size() == offers_before)
                 offer_bot_ai->note_giver_no_offers(giver_entry, offer_now_ms);
         };
-        for (auto const& u : snap->combat.nearby_friends)
+        for (auto const& u : snap->quest_discovery.nearby_quest_givers)
         {
             if (snap->quest_discovery.quest_offers.size() >= MAX_OFFERS) break;
             if (Creature* c = ObjectAccessor::GetCreature(*p, u.guid))
@@ -9931,7 +10024,7 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
             uint32 giver_go_count  = 0;
             constexpr uint32 kQuestGiverFlagMask =
                 uint32(UNIT_NPC_FLAG_QUESTGIVER);
-            for (auto const& u : snap->combat.nearby_friends)
+            for (auto const& u : snap->quest_discovery.nearby_quest_givers)
                 if (u.npc_flags & kQuestGiverFlagMask) ++giver_npc_count;
             for (auto const& o : snap->world_objects.nearby_objects)
                 if (o.go_type == GAMEOBJECT_TYPE_QUESTGIVER) ++giver_go_count;
@@ -10026,9 +10119,9 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
             snap->quest_discovery.available_world_quests.push_back(e);
         };
 
-        // Pass A: creature givers — both relations (offer) and involved
+        // Pass A: dedicated creature givers — both relations (offer) and involved
         // (turn-in) relations need scanning.
-        for (auto const& u : snap->combat.nearby_friends)
+        for (auto const& u : snap->quest_discovery.nearby_quest_givers)
         {
             if (snap->quest_discovery.available_world_quests.size() >= MAX_WQ) break;
             Creature* c = ObjectAccessor::GetCreature(*p, u.guid);
@@ -12507,6 +12600,7 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
         snap->quest_log.completed_quest_count = completed;
         snap->quest_discovery.quest_offers.clear();
         snap->quest_discovery.quest_turnins.clear();
+        snap->quest_discovery.nearby_quest_givers.clear();
     }
 
     BuildDungeonScan(p, bot_ai, *snap);
