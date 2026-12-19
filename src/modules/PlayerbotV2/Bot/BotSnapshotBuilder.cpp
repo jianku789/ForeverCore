@@ -1,4 +1,4 @@
-﻿#include "BotSnapshotBuilder.h"
+#include "BotSnapshotBuilder.h"
 #include "Guide/GuideFollower.h"   // Polestar guide follower (Scoon's Polestar patch)
 #include "BotRegistry.h"
 #include "CreatureGroups.h"   // FormationMgr: a mob's formation and its assist flags
@@ -13,6 +13,7 @@
 #include "QuestReverseIndex.h"
 #include "QuestObjectiveLocations.h"   // no-POI objective locations (spawn / loot clusters)
 #include "QuestDoable.h"
+#include "QuestPickerPolicy.h"
 #include "Quest/CompanionQuest.h"   // CompanionQuest::BuildState (companion quest help)
 #include "RecipeDifficulty.h"   // #4B wanted-reagent buyable-listing scan
 #include "StatPriority.h"
@@ -6754,8 +6755,9 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
             if (gf != best_same_map_guide) return gf;
             return edge < best_same_map_dist;
         };
-        // The local objective chosen on the last build (BotAI::picker_local_quest): its nearest objective this build, if it is still
-        // a candidate. It stays the choice unless the nearest is clearly nearer (see the selection below).
+        // The local work or same-map turn-in chosen on the last build (BotAI::picker_local_quest). Either kind stays the choice
+        // while it is still a candidate unless the other is clearly better, so jitter in the cheap distance estimates cannot make
+        // the bot run back and forth between a turn-in and a mob/object objective.
         const uint32 sticky_quest = bot_ai ? bot_ai->picker_local_quest() : 0u;
         QuestObjectiveEntry sticky_obj{};
         bool   sticky_set = false;
@@ -7250,12 +7252,12 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
         // (observed: Durnan, bc_sm Q25986 ender 1168y chosen over best_same_map
         // Q26118 use-item 210y, so the sledgehammer never got used). Prefer the
         // turn-in only when it isn't dramatically farther than the near objective.
-        // HYSTERESIS: keep last build's local objective while it is still a candidate, unless the nearest one is clearly nearer
-        // (150 y, or a quarter of the kept one's distance when that is more). Straight-line distances of two objectives about as
-        // far away swap places as the bot's road bends, and re-picking every build sent it back and forth between them.
+        // HYSTERESIS: keep last build's local work objective while it is still a candidate, unless another work objective is
+        // clearly nearer. Straight-line distances of two objectives about as far away swap places as the bot's road bends, and
+        // re-picking every build sent it back and forth between them.
         if (sticky_set && best_same_map_set && best_same_map_quest != sticky_quest)
         {
-            const float margin = std::max(150.0f, sticky_dist * 0.25f);
+            const float margin = QuestPickerPolicy::StickyAdvantageYards(sticky_dist);
             if (best_same_map_dist > sticky_dist - margin)
             {
                 best_same_map = sticky_obj;
@@ -7263,10 +7265,12 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
                 best_same_map_dist = sticky_dist;
             }
         }
-        constexpr float kTurnInBiasYards = 250.0f;
-        const bool prefer_turnin = best_breadcrumb_sm_set &&
-            (!best_same_map_set ||
-             best_breadcrumb_sm_dist <= best_same_map_dist + kTurnInBiasYards);
+        // The previous pick may itself be this same-map turn-in. Pass that fact into the comparison: resetting the remembered
+        // quest on a turn-in tick left the next build with no incumbent, producing 877 <-> 888 flips at the bias boundary.
+        const bool sticky_turnin = best_breadcrumb_sm_set && best_breadcrumb_sm_quest == sticky_quest;
+        const bool prefer_turnin = QuestPickerPolicy::PreferSameMapTurnIn(
+            best_breadcrumb_sm_set, best_breadcrumb_sm_dist,
+            best_same_map_set, best_same_map_dist, sticky_turnin);
         // In an active dungeon/raid INSTANCE, do NOT lock onto a personal quest
         // objective. The member must run the dungeon with the GROUP — navigation is
         // owned by the dungeon boss-priority navigator + the cohesion follow/rejoin
@@ -7323,9 +7327,10 @@ std::shared_ptr<BotSnapshot const> BotSnapshotBuilder::Build(Player* p, BotAI* b
             snap->quest_log.current_quest_id  = best_far_quest;
         }
 
-        // Remember the local objective for the hysteresis above (0 when a turn-in, a far objective or nothing was chosen).
+        // Remember local work OR a same-map turn-in for the hysteresis above (0 when a far objective or nothing was chosen).
         if (bot_ai)
-            bot_ai->set_picker_local_quest(!in_dungeon_run && !prefer_turnin && best_same_map_set ? best_same_map_quest : 0u);
+            bot_ai->set_picker_local_quest(!in_dungeon_run && (prefer_turnin || best_same_map_set)
+                ? snap->quest_log.current_quest_id : 0u);
 
         // DIAG [picker_choice]: a same-map objective was chosen WHILE a cross-map
         // breadcrumb (a completed quest's turn-in) was ALSO available — the exact

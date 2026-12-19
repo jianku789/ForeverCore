@@ -816,7 +816,7 @@ inline Mask IdleRuleSelfFeatures(std::string_view name)
         starts("idle:walk_to_quest_ender") || starts("idle:wq_") || starts("idle:bank_") || starts("idle:guild_bank_") ||
         starts("idle:mail") || starts("idle:walk_to_known_mailbox") || starts("idle:walk_mailbox_") || starts("idle:ah_") ||
         starts("idle:rpg_ah_trip") || starts("idle:rpg_talk") || starts("idle:homebind") || starts("idle:walk_to_innkeeper") ||
-        starts("idle:walk_innkeeper_") || starts("idle:taxi_discover") || starts("idle:look_at_npc") || starts("idle:capital_bag_run") ||
+        starts("idle:walk_innkeeper_") || starts("idle:taxi_discover") || starts("idle:look_at_npc") || starts("idle:capital_bag_run") || starts("idle:bags_full_recover") ||
         starts("idle:town_errand") || starts("idle:loot_chest") || starts("idle:craft_order_") || starts("idle:pet_swap_from_stable") ||
         // 0.1.40: questing, shopping and the trips to an NPC (each one ends at an NPC or a quest object)
         starts("idle:quest_") || starts("idle:companion_quest_") || starts("idle:resolve_junk_quests") || starts("idle:buy_") ||
@@ -873,7 +873,7 @@ inline Mask IdleRuleSelfFeatures(std::string_view name)
         starts("idle:dungeon_quest_approach") || starts("idle:bg_jit_staging") || starts("idle:gathering") || starts("idle:gather") ||
         starts("idle:inn_rest") || starts("idle:vendor_visit") || starts("idle:quest_accept_approach") ||
         starts("idle:quest_auto_accept_approach") || starts("idle:critical_repair_approach") || starts("idle:critical_repair_walk") ||
-        starts("idle:capital_bag_run") || starts("idle:town_errand") ||
+        starts("idle:capital_bag_run") || starts("idle:bags_full_recover") || starts("idle:town_errand") ||
         // 0.1.40: long trips (travel planner, mounts, hearth, portals, ships)
         starts("idle:travel_plan_") || starts("idle:travel_to_") || starts("idle:mount_for_travel") ||
         starts("idle:hearth_to_distant_goal") || starts("idle:alt_hearth_to_distant_goal") || starts("idle:use_portal") ||

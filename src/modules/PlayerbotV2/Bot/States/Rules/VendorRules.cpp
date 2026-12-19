@@ -810,7 +810,9 @@ bool BagsFullRecoverGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView 
     if ((s.vendor_visit_phases_pending() & kVvBagFull) == 0)
         return false;   // not genuinely full (<=2) — no dedicated local vendor trip
     if (s.in_combat() || s.is_casting() || s.raw().movement.is_mounted) return false;
-    if (s.in_group() || s.is_in_dungeon() || s.in_battleground()) return false;
+    // A self-bot playing the human's character leads its own party; the group guard is for autonomous members that would leave
+    // their real player behind. Full bags otherwise leave a questing self-bot unable to loot or make room.
+    if ((s.in_group() && !s.raw().self_bot) || s.is_in_dungeon() || s.in_battleground()) return false;
     // Futility back-off: a real player doesn't freeze on full bags. If a dedicated
     // recovery trip hasn't freed a single slot within the window, the bags are full
     // of unsellable items (quest items / kept gear / reagents) — selling can't help.
