@@ -748,6 +748,7 @@ WorldPacket const* AccountMountUpdate::Write()
     for (auto const& [spellId, flags] : *Mounts)
     {
         _worldPacket << int32(spellId);
+        _worldPacket << uint64(0); // SuperDistrictUnlockFlags: required by 1.60.1.71427 client
         _worldPacket << Bits<4>(flags);
     }
 
