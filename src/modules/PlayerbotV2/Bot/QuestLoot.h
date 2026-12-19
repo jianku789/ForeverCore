@@ -5,6 +5,7 @@
 #include "Diagnostics/ScenarioHuman.h"
 #include "Group.h"
 #include "Loot.h"
+#include "Loot/QuestLootShare.h"
 #include "Player.h"
 
 namespace Playerbot
@@ -17,6 +18,12 @@ namespace Playerbot
 // loot, out of range at the kill) does not hold it.
 [[nodiscard]] inline bool QuestLootIsAPlayers(Player const* bot, Loot const* loot, LootItem const& it)
 {
+    // With sharing enabled a bot keeps the ordinary loot rules: it clears a
+    // corpse of items it can really use, while human players still have to
+    // make their own pickup. Turning sharing off restores the old courtesy.
+    if (QuestLootShare::IsEnabled())
+        return false;
+
     if (it.freeforall || !loot)
         return false;
     Group const* g = bot->GetGroup();
@@ -48,8 +55,21 @@ namespace Playerbot
 {
     NotNormalLootItem* ffa = nullptr;
     LootItem* it = loot->LootItemInSlot(slot, p, &ffa);
-    return it && it->needs_quest && !it->is_looted && !it->is_blocked && !(ffa && ffa->is_looted) && it->HasAllowedLooter(p->GetGUID()) &&
-           !QuestLootIsAPlayers(p, loot, *it);
+    if (!QuestLootShare::IsEnabled())
+        return it && it->needs_quest && !it->is_looted && !it->is_blocked && !(ffa && ffa->is_looted) && it->HasAllowedLooter(p->GetGUID()) &&
+               !QuestLootIsAPlayers(p, loot, *it);
+
+    if (!it || it->is_looted || it->is_blocked || (ffa && ffa->is_looted) || !it->HasAllowedLooter(p->GetGUID()))
+        return false;
+
+    // A shared pickup can already have advanced this bot's quest to the cap.
+    // Conversely, an ordinary material needed by a real remaining objective
+    // must not be skipped merely because the database did not flag it as a
+    // traditional quest item.
+    if (!p->GetQuestItemLootDemand(it->itemid))
+        return false;
+
+    return !QuestLootIsAPlayers(p, loot, *it);
 }
 
 } // namespace Playerbot

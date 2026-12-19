@@ -791,7 +791,8 @@ bool Loot::IsLive(Loot const* loot, ObjectGuid const& lootGuid)
 Loot::Loot(Map* map, ObjectGuid owner, LootType type, Group const* group) : gold(0), unlootedCount(0), loot_type(type),
     _guid(map ? ObjectGuid::Create<HighGuid::LootObject>(map->GetId(), 0, map->GenerateLowGuid<HighGuid::LootObject>()) : ObjectGuid::Empty),
     _owner(owner), _itemContext(ItemContext::NONE), _lootMethod(group ? group->GetLootMethod() : FREE_FOR_ALL),
-    _lootMaster(group ? group->GetMasterLooterGuid() : ObjectGuid::Empty), _wasOpened(false), _changed(false), _dungeonEncounterId(0)
+    _lootMaster(group ? group->GetMasterLooterGuid() : ObjectGuid::Empty), _wasOpened(false), _changed(false), _isPersonalLoot(false),
+    _dungeonEncounterId(0)
 {
     std::scoped_lock lock(LiveLootLock());
     LiveLoots().insert(this);
@@ -962,6 +963,46 @@ bool Loot::HasAllowedLooter(ObjectGuid const& looter) const
     return _allowedLooters.find(looter) != _allowedLooters.end();
 }
 
+bool Loot::CanLootFFAItemFor(ObjectGuid const& playerGuid, uint32 lootListId) const
+{
+    if (playerGuid.IsEmpty() || lootListId >= items.size() || !items[lootListId].freeforall)
+        return false;
+
+    NotNormalLootItemList const* ffaItems = Trinity::Containers::MapGetValuePtr(PlayerFFAItems, playerGuid);
+    if (!ffaItems)
+        return false;
+
+    auto itr = std::ranges::find_if(*ffaItems, [lootListId](NotNormalLootItem const& ffaItem)
+    {
+        return ffaItem.LootListId == lootListId && !ffaItem.is_looted;
+    });
+    return itr != ffaItems->end();
+}
+
+bool Loot::MarkFFAItemLootedFor(ObjectGuid const& playerGuid, uint32 lootListId)
+{
+    if (!CanLootFFAItemFor(playerGuid, lootListId))
+        return false;
+
+    NotNormalLootItemList* ffaItems = Trinity::Containers::MapGetValuePtr(PlayerFFAItems, playerGuid);
+    if (!ffaItems)
+        return false;
+
+    auto itr = std::ranges::find_if(*ffaItems, [lootListId](NotNormalLootItem const& ffaItem)
+    {
+        return ffaItem.LootListId == lootListId;
+    });
+    if (itr == ffaItems->end() || itr->is_looted)
+        return false;
+
+    itr->is_looted = true;
+    _changed = true;
+    // Native pickup charges each looter's own FFA entry against unlootedCount.
+    // A shared copy consumes that same per-player entitlement.
+    --unlootedCount;
+    return true;
+}
+
 bool Loot::IsLootedExceptBotShares() const
 {
     if (isLooted())
@@ -1042,6 +1083,7 @@ bool Loot::FillLoot(uint32 lootId, LootStore const& store, Player* lootOwner, bo
     }
 
     _itemContext = context;
+    _isPersonalLoot = personal;
 
     items.reserve(MAX_NR_LOOT_ITEMS);
 
@@ -1457,6 +1499,19 @@ void AELootResult::Add(Item* item, uint8 count, LootType lootType, uint32 dungeo
         value.dungeonEncounterId = dungeonEncounterId;
         _byOrder.push_back(value);
     }
+}
+
+void AELootResult::AddPendingQuestLootShare(Loot* loot, uint32 lootListId, uint32 count)
+{
+    if (!loot || !count)
+        return;
+
+    auto itr = std::ranges::find_if(_pendingQuestLootShares, [loot, lootListId](PendingQuestLootShare const& pending)
+    {
+        return pending.loot == loot && pending.lootListId == lootListId;
+    });
+    if (itr == _pendingQuestLootShares.end())
+        _pendingQuestLootShares.push_back({ loot, lootListId, count });
 }
 
 AELootResult::OrderedStorage::const_iterator AELootResult::begin() const

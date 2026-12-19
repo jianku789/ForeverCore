@@ -337,8 +337,11 @@ bool LootDrainFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&
                                 // (live 2026-06-11: Uraimus [loot_give_up]
                                 // items_left=2 skinnable=1 can_skin=1).
                                 ItemPosCountVec dest;
-                                if (p->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest,
-                                                       li->itemid, li->count) != EQUIP_ERR_OK)
+                                bool boundObjectiveOnly = false;
+                                if (QuestLootShare::IsEnabled() && li->type == LootItemType::Item)
+                                    p->GetQuestItemLootDemand(li->itemid, &boundObjectiveOnly);
+                                if (!boundObjectiveOnly && p->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest,
+                                                                             li->itemid, li->count) != EQUIP_ERR_OK)
                                     continue;
                                 has_pending_loot = true;
                                 break;

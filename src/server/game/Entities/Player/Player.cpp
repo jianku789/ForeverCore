@@ -130,6 +130,7 @@
 #include "RestMgr.h"
 #include "Scenario.h"
 #include "ScriptMgr.h"
+#include "QuestLootShare.h"
 #include "SkillDiscovery.h"
 #include "SocialMgr.h"
 #include "Spell.h"
@@ -12789,17 +12790,24 @@ InventoryResult Player::CanRollNeedForItem(ItemTemplate const* proto, Map const*
 // Return stored item (if stored to stack, it can diff. from pItem). And pItem ca be deleted in this case.
 Item* Player::StoreNewItem(ItemPosCountVec const& pos, uint32 itemId, bool update, ItemRandomBonusListId randomBonusListId /*= 0*/,
     GuidSet const& allowedLooters /*= GuidSet()*/, ItemContext context /*= ItemContext::NONE*/,
-    std::vector<int32> const* bonusListIDs /*= std::vector<int32>()*/, bool addToCollection /*= true*/)
+    std::vector<int32> const* bonusListIDs /*= std::vector<int32>()*/, bool addToCollection /*= true*/, bool* hadBoundItemObjective /*= nullptr*/)
 {
+    if (hadBoundItemObjective)
+        *hadBoundItemObjective = false;
+
     uint32 count = 0;
     for (ItemPosCountVec::const_iterator itr = pos.begin(); itr != pos.end(); ++itr)
         count += itr->count;
 
     // quest objectives must be processed twice - QUEST_OBJECTIVE_FLAG_2_QUEST_BOUND_ITEM prevents item creation
-    bool hadBoundItemObjective = false;
-    ItemAddedQuestCheck(itemId, count, true, &hadBoundItemObjective);
-    if (hadBoundItemObjective)
+    bool boundOnly = false;
+    ItemAddedQuestCheck(itemId, count, true, &boundOnly);
+    if (boundOnly)
+    {
+        if (hadBoundItemObjective)
+            *hadBoundItemObjective = true;
         return nullptr;
+    }
 
     Item* item = Item::CreateItem(itemId, count, context, this, bonusListIDs == nullptr);
     if (item)
@@ -18879,34 +18887,30 @@ void Player::UpdateQuestObjectiveProgress(QuestObjectiveType objectiveType, int3
 
 bool Player::HasQuestForItem(uint32 itemid) const
 {
-    // Search incomplete objective first
+    if (QuestLootShare::IsEnabled())
+        return GetQuestItemLootDemand(itemid) != 0;
+
+    // Preserve the original item-drop decision when loot sharing is off.
     if (GetQuestObjectiveForItem(itemid, true))
         return true;
 
-    // This part - for ItemDrop
     for (std::pair<uint32 const, QuestStatusData> const& questStatus : m_QuestStatus)
     {
         if (questStatus.second.Status != QUEST_STATUS_INCOMPLETE)
             continue;
 
         Quest const* qInfo = ASSERT_NOTNULL(sObjectMgr->GetQuestTemplate(questStatus.first));
-        // hide quest if player is in raid-group and quest is no raid quest
         if (GetGroup() && GetGroup()->IsRaidForQuests() && !qInfo->IsAllowedInRaid(GetMap()->GetDifficultyID()))
             if (!InBattleground())
                 continue;
 
         for (uint8 j = 0; j < QUEST_ITEM_DROP_COUNT; ++j)
         {
-            // examined item is a source item
             if (qInfo->ItemDrop[j] != itemid)
                 continue;
 
             ItemTemplate const* pProto = ASSERT_NOTNULL(sObjectMgr->GetItemTemplate(itemid));
-
-            // allows custom amount drop when not 0
             uint32 maxAllowedCount = qInfo->ItemDropQuantity[j] ? qInfo->ItemDropQuantity[j] : pProto->GetMaxStackSize();
-
-            // 'unique' item
             if (pProto->GetMaxCount() && pProto->GetMaxCount() < maxAllowedCount)
                 maxAllowedCount = pProto->GetMaxCount();
 
@@ -18916,6 +18920,183 @@ bool Player::HasQuestForItem(uint32 itemid) const
     }
 
     return false;
+}
+
+uint32 Player::GetQuestItemLootDemand(uint32 itemId, bool* boundObjectiveOnly) const
+{
+    if (boundObjectiveOnly)
+        *boundObjectiveOnly = false;
+
+    ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemId);
+    if (!itemTemplate || !itemTemplate->GetId())
+        return 0;
+
+    // StoreNewItem filters the two native credit passes the same way.  In particular,
+    // an on-loot spell makes even the bound pass consider ordinary item objectives.
+    bool const ignoresQuestBoundItemFlag = std::ranges::any_of(itemTemplate->Effects, [](int8 triggerType)
+    {
+        return triggerType != ITEM_SPELLTRIGGER_ON_LOOTED && triggerType != ITEM_SPELLTRIGGER_ON_LOOTED_FORCED;
+    }, &ItemEffectEntry::TriggerType);
+
+    enum class ObjectiveKind : uint8
+    {
+        All,
+        QuestBound,
+        NotQuestBound
+    };
+
+    struct Evaluation
+    {
+        uint32 Updated = 0;
+        uint32 Remaining = 0;
+        uint32 FirstQuestId = 0;
+        bool FirstWasBound = false;
+    };
+
+    // Read-only counterpart of the ITEM branch of UpdateQuestObjectiveProgress as
+    // invoked by ItemAddedQuestCheck.  It stops at the first credited bound item,
+    // and keeps the largest remaining need rather than summing several objectives
+    // that one physical stack will credit.
+    auto evaluate = [this](uint32 lookupId, ObjectiveKind kind) -> Evaluation
+    {
+        Evaluation result;
+        for (QuestObjectiveStatusMap::value_type const& objectiveItr : Trinity::Containers::MapEqualRange(m_questObjectiveStatus, { QUEST_OBJECTIVE_ITEM, lookupId }))
+        {
+            Quest const* quest = sObjectMgr->GetQuestTemplate(objectiveItr.second.QuestStatusItr->first);
+            if (!quest)
+                continue;
+
+            uint16 logSlot = objectiveItr.second.QuestStatusItr->second.Slot;
+            QuestObjective const* objective = sObjectMgr->GetQuestObjective(objectiveItr.second.ObjectiveId);
+            if (!objective || !IsQuestObjectiveCompletable(logSlot, quest, *objective))
+                continue;
+
+            // The native positive ITEM pass skips objectives that are already complete.
+            if (IsQuestObjectiveComplete(logSlot, quest, *objective))
+                continue;
+
+            bool const isBound = (objective->Flags2 & QUEST_OBJECTIVE_FLAG_2_QUEST_BOUND_ITEM) != 0;
+            if (kind == ObjectiveKind::QuestBound && !isBound)
+                continue;
+            if (kind == ObjectiveKind::NotQuestBound && isBound)
+                continue;
+
+            uint32 remaining = 0;
+            if (objective->IsStoringValue())
+            {
+                int32 currentProgress = GetQuestSlotObjectiveData(logSlot, *objective);
+                if (currentProgress >= objective->Amount)
+                    continue;
+                remaining = uint32(objective->Amount - currentProgress);
+            }
+            else if (objective->IsStoringFlag())
+                remaining = 1;
+            else
+                continue;
+
+            if (!result.Updated)
+            {
+                result.FirstQuestId = quest->GetQuestId();
+                result.FirstWasBound = isBound;
+            }
+            ++result.Updated;
+            result.Remaining = std::max(result.Remaining, remaining);
+
+            if (isBound)
+                break;
+        }
+        return result;
+    };
+
+    // Quest source items ignore the bound-item shortcut: native code advances their
+    // bound objective and then continues to create the physical item.
+    auto isSourceItemException = [](Evaluation const& evaluation, uint32 entry) -> bool
+    {
+        if (evaluation.Updated != 1 || !evaluation.FirstWasBound)
+            return false;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(evaluation.FirstQuestId);
+        return quest && quest->GetSrcItemId() == entry;
+    };
+
+    uint32 useful = 0;
+
+    // First native pass: only quest-bound objectives can make StoreNewItem return
+    // without a physical item.  The QuestLogItemId alias is tried when that pass
+    // did not credit exactly one bound objective.
+    if (!ignoresQuestBoundItemFlag)
+    {
+        Evaluation firstBound = evaluate(itemId, ObjectiveKind::QuestBound);
+        Evaluation aliasBound;
+        if (itemTemplate->QuestLogItemId && firstBound.Updated != 1)
+            aliasBound = evaluate(itemTemplate->QuestLogItemId, ObjectiveKind::QuestBound);
+
+        // ItemAddedQuestCheck suppresses physical creation only when the
+        // combined direct/alias result is exactly one bound objective. With
+        // several matching bound objectives it still credits all of them,
+        // then creates the physical item.
+        if (firstBound.Updated + aliasBound.Updated == 1)
+        {
+            Evaluation const& credited = firstBound.Updated ? firstBound : aliasBound;
+            if (!isSourceItemException(credited, itemId))
+            {
+                if (boundObjectiveOnly)
+                    *boundObjectiveOnly = true;
+                return credited.Remaining;
+            }
+        }
+
+        // Bound counters advance once here, but the item is still stored and
+        // also gets the ordinary physical pass below.
+        useful = std::max({ useful, firstBound.Remaining, aliasBound.Remaining });
+    }
+
+    // Second native pass after the item exists.  Without an on-loot spell only
+    // non-bound objectives are considered; with one, the unfiltered pass applies.
+    ObjectiveKind const physicalKind = ignoresQuestBoundItemFlag ? ObjectiveKind::All : ObjectiveKind::NotQuestBound;
+    Evaluation firstPhysical = evaluate(itemId, physicalKind);
+    useful = std::max(useful, firstPhysical.Remaining);
+
+    if (itemTemplate->QuestLogItemId && (firstPhysical.Updated != 1 || !firstPhysical.FirstWasBound))
+    {
+        Evaluation aliasPhysical = evaluate(itemTemplate->QuestLogItemId, physicalKind);
+        useful = std::max(useful, aliasPhysical.Remaining);
+    }
+
+    // Legacy ItemDrop objectives have no collection progress to advance.  Only
+    // when no incomplete item objective (including its QuestLog alias) exists
+    // do they retain their historical stack-count limit.  Modern objective
+    // progress always takes precedence over items already in the bags.
+    if (!useful && !GetQuestObjectiveForItem(itemId, true))
+    {
+        for (std::pair<uint32 const, QuestStatusData> const& questStatus : m_QuestStatus)
+        {
+            if (questStatus.second.Status != QUEST_STATUS_INCOMPLETE)
+                continue;
+
+            Quest const* quest = sObjectMgr->GetQuestTemplate(questStatus.first);
+            if (!quest)
+                continue;
+
+            if (GetGroup() && GetGroup()->IsRaidForQuests() && !quest->IsAllowedInRaid(GetMap()->GetDifficultyID()) && !InBattleground())
+                continue;
+
+            for (uint8 j = 0; j < QUEST_ITEM_DROP_COUNT; ++j)
+            {
+                if (quest->ItemDrop[j] != itemId)
+                    continue;
+
+                uint32 maxAllowedCount = quest->ItemDropQuantity[j] ? quest->ItemDropQuantity[j] : itemTemplate->GetMaxStackSize();
+                if (itemTemplate->GetMaxCount() && itemTemplate->GetMaxCount() < maxAllowedCount)
+                    maxAllowedCount = itemTemplate->GetMaxCount();
+
+                uint32 const owned = GetItemCount(itemId, true);
+                if (owned < maxAllowedCount)
+                    return std::max(useful, maxAllowedCount - owned);
+            }
+        }
+    }
+
+    return useful;
 }
 
 QuestObjective const* Player::GetQuestObjectiveForItem(uint32 itemId, bool onlyIncomplete) const
@@ -29678,6 +29859,8 @@ void Player::ShareDungeonLootAppearance(LootItem const& item) const
 void Player::StoreLootItem(ObjectGuid lootWorldObjectGuid, uint8 lootSlot, Loot* loot, AELootResult* aeResult/* = nullptr*/)
 {
     NotNormalLootItem* ffaItem = nullptr;
+    bool questLootShareCredit = false;
+    uint32 questLootShareAmount = 0;
 
     LootItem* item = loot->LootItemInSlot(lootSlot, this, &ffaItem);
 
@@ -29713,6 +29896,8 @@ void Player::StoreLootItem(ObjectGuid lootWorldObjectGuid, uint8 lootSlot, Loot*
         return;
     }
 
+    questLootShareAmount = item->count;
+
     switch (item->type)
     {
         case LootItemType::Item:
@@ -29721,7 +29906,8 @@ void Player::StoreLootItem(ObjectGuid lootWorldObjectGuid, uint8 lootSlot, Loot*
             // AzerothCore's mod-junk-to-gold). Done here, before the item exists: destroying a just-stored item in the
             // OnPlayerLootItem hook would free it while the code below still uses it. Not for bots, quest items or
             // greys without a sell price; at the gold cap the item is looted normally.
-            if (!GetSession()->IsBot() && sConfigMgr->GetBoolDefault("Loot.JunkToGold", false))
+            if (!GetSession()->IsBot() && sConfigMgr->GetBoolDefault("Loot.JunkToGold", false)
+                && !(QuestLootShare::IsEnabled() && GetQuestItemLootDemand(item->itemid)))
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item->itemid);
                 if (proto && proto->GetQuality() == ITEM_QUALITY_POOR && proto->GetSellPrice() > 0
@@ -29762,16 +29948,31 @@ void Player::StoreLootItem(ObjectGuid lootWorldObjectGuid, uint8 lootSlot, Loot*
             }
 
             ItemPosCountVec dest;
-            InventoryResult msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item->itemid, item->count);
-            if (msg != EQUIP_ERR_OK)
+            bool boundObjectiveOnly = false;
+            if (QuestLootShare::IsEnabled())
+                GetQuestItemLootDemand(item->itemid, &boundObjectiveOnly);
+            if (boundObjectiveOnly)
             {
-                SendEquipError(msg, nullptr, nullptr, item->itemid);
-                return;
+                // The native bound pass only needs the granted quantity; it
+                // advances the objective without creating or storing an item.
+                dest.emplace_back(NULL_BAG, item->count);
+            }
+            else
+            {
+                InventoryResult msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item->itemid, item->count);
+                if (msg != EQUIP_ERR_OK)
+                {
+                    SendEquipError(msg, nullptr, nullptr, item->itemid);
+                    return;
+                }
             }
 
             loot->LogGiven(GetMap(), GetName().c_str(), *item,
                 !item->rollWinnerGUID.IsEmpty() ? "roll winner takes it" : loot->GetLootMethod() == MASTER_LOOT ? "master loot, taken" : "looted");
-            Item* newitem = StoreNewItem(dest, item->itemid, true, item->randomBonusListId, item->GetAllowedLooters(), item->context);
+            bool hadBoundItemObjective = false;
+            Item* newitem = StoreNewItem(dest, item->itemid, true, item->randomBonusListId, item->GetAllowedLooters(), item->context,
+                nullptr, true, &hadBoundItemObjective);
+            questLootShareCredit = newitem || hadBoundItemObjective;
             if (newitem)
                 sScriptMgr->OnPlayerLootItem(this, newitem);
 
@@ -29826,6 +30027,10 @@ void Player::StoreLootItem(ObjectGuid lootWorldObjectGuid, uint8 lootSlot, Loot*
     // LootItem is being removed (looted) from the container, delete it from the DB.
     if (loot->loot_type == LOOT_ITEM)
         sLootItemStorage->RemoveStoredLootItemForContainer(lootWorldObjectGuid.GetCounter(), item->type, item->itemid, item->count, item->LootListId);
+
+    if (questLootShareCredit)
+        QuestLootShare::OnItemLooted(this, loot, lootSlot, questLootShareAmount,
+            loot->GetOwnerGUID().IsItem() ? nullptr : aeResult);
 }
 
 void Player::_LoadSkills(PreparedQueryResult result)

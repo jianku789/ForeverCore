@@ -7728,8 +7728,16 @@ Result API::loot_corpse(ObjectGuid corpse, bool quest_items_only)
                 continue;
             }
             LootItem const& qi = loot->items[slot];
-            ItemPosCountVec dest;
-            if (p_->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, qi.itemid, qi.count) != EQUIP_ERR_OK) continue;
+            bool boundObjectiveOnly = false;
+            if (QuestLootShare::IsEnabled())
+            {
+                if (!p_->GetQuestItemLootDemand(qi.itemid, &boundObjectiveOnly)) continue;
+            }
+            if (!boundObjectiveOnly)
+            {
+                ItemPosCountVec dest;
+                if (p_->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, qi.itemid, qi.count) != EQUIP_ERR_OK) continue;
+            }
             p_->StoreLootItem(owner, slot, loot);
             ++taken;
         }
@@ -7795,8 +7803,12 @@ Result API::loot_corpse(ObjectGuid corpse, bool quest_items_only)
         // Pre-check space so an un-storable item is reported (and skipped
         // cleanly) instead of silently leaving the corpse un-looted.
         ItemPosCountVec dest;
-        InventoryResult ir = p_->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, it->itemid, it->count);
-        if (ir == EQUIP_ERR_INV_FULL)
+        bool boundObjectiveOnly = false;
+        if (QuestLootShare::IsEnabled())
+            p_->GetQuestItemLootDemand(it->itemid, &boundObjectiveOnly);
+        InventoryResult ir = boundObjectiveOnly ? EQUIP_ERR_OK
+            : p_->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, it->itemid, it->count);
+        if (!boundObjectiveOnly && ir == EQUIP_ERR_INV_FULL)
         {
             // A group in a dungeon never leaves to vendor, so full bags stay full. Do what a player does: destroy the cheapest
             // grey to take something worth more (see JunkDrop.h).
@@ -7825,7 +7837,7 @@ Result API::loot_corpse(ObjectGuid corpse, bool quest_items_only)
                 ir = p_->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, it->itemid, it->count);
             }
         }
-        if (ir != EQUIP_ERR_OK) { ++dbg_nofit;
+        if (!boundObjectiveOnly && ir != EQUIP_ERR_OK) { ++dbg_nofit;
             TC_LOG_INFO("playerbot.v2", "[loot_skip] bot={} corpse={} item={} count={} reason=cant_store ir={}",
                 p_->GetGUID().GetCounter(), corpse.GetCounter(), it->itemid, uint32(it->count), uint32(ir));
             continue;

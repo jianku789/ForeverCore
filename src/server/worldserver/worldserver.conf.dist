@@ -4005,6 +4005,31 @@ Loot.JunkToGold = 0
 Loot.JunkToGold.Message = 1
 
 #
+#     QuestLootShare.Enable
+#        Description: When a group member successfully loots an item that can advance
+#                     another eligible group member's real, incomplete item-collection
+#                     objective, give that member their own native item/progress
+#                     (capped by their remaining need). Only normal item loot, never
+#                     money, quest rewards, mail, trades or vendor sales. The original
+#                     receiver is never given a duplicate. Works for players and bots.
+#                     Read at every loot (reload config applies it).
+#        Default:     0  - (Disabled)
+#                     1  - (Enabled)
+
+QuestLootShare.Enable = 0
+
+#
+#     QuestLootShare.QuestItemsOnly
+#        Description: With QuestLootShare.Enable, restrict sharing to quest-class items
+#                     and quest-bound items. Disabled (default) also shares ordinary
+#                     materials/consumables that an active collection objective needs.
+#                     Weapons and armor always remain ordinary loot.
+#        Default:     0  - (Share needed ordinary quest materials too)
+#                     1  - (Only quest-class or quest-bound items)
+
+QuestLootShare.QuestItemsOnly = 0
+
+#
 #     Loot.SharedEncounterLoot
 #        Description: Dungeon and raid bosses drop their whole loot table on one corpse that the group loots
 #                     under its loot method, like vanilla. Disabled: retail personal encounter loot, where each

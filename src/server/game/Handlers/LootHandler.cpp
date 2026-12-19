@@ -35,6 +35,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "QuestLootShare.h"
 #include "ScriptMgr.h"
 #include "SpellMgr.h"
 #include "World.h"
@@ -136,6 +137,8 @@ void WorldSession::HandleAutostoreLootItemOpcode(WorldPackets::Loot::LootItem& p
             player->UpdateCriteria(CriteriaType::GetLootByType, resultValue.item->GetEntry(), resultValue.count, resultValue.lootType);
             player->UpdateCriteria(CriteriaType::LootAnyItem, resultValue.item->GetEntry(), resultValue.count);
         }
+
+        QuestLootShare::OnAELootFlushed(player, player, aeResult);
     }
 
     Unit::ProcSkillsAndAuras(player, nullptr, PROC_FLAG_LOOTED, PROC_FLAG_NONE, PROC_SPELL_TYPE_MASK_ALL, PROC_SPELL_PHASE_NONE, PROC_HIT_NONE, nullptr, nullptr, nullptr);
@@ -444,6 +447,18 @@ void WorldSession::HandleLootMasterGiveOpcode(WorldPackets::Loot::MasterLootItem
         return;
     }
 
+    struct PendingQuestLootShareFlush
+    {
+        Player* Actor;
+        Player* Recipient;
+        AELootResult* Result;
+
+        ~PendingQuestLootShareFlush()
+        {
+            QuestLootShare::OnAELootFlushed(Actor, Recipient, *Result);
+        }
+    } pendingQuestLootShareFlush{ _player, target, &aeResult };
+
     TC_LOG_DEBUG("network", "WorldSession::HandleLootMasterGiveOpcode (CMSG_LOOT_MASTER_GIVE, 0x02A3) Target = [{}].", target->GetName());
 
     _player->PruneDeadLootViews();
@@ -486,9 +501,19 @@ void WorldSession::HandleLootMasterGiveOpcode(WorldPackets::Loot::MasterLootItem
         }
 
         ItemPosCountVec dest;
-        InventoryResult msg = target->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item.itemid, item.count);
+        bool boundObjectiveOnly = false;
+        InventoryResult msg = EQUIP_ERR_OK;
         if (!item.HasAllowedLooter(target->GetGUID()))
             msg = EQUIP_ERR_CANT_EQUIP_EVER;
+        else
+        {
+            if (QuestLootShare::IsEnabled())
+                target->GetQuestItemLootDemand(item.itemid, &boundObjectiveOnly);
+            if (boundObjectiveOnly)
+                dest.emplace_back(NULL_BAG, item.count);
+            else
+                msg = target->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item.itemid, item.count);
+        }
         if (msg != EQUIP_ERR_OK)
         {
             if (msg == EQUIP_ERR_ITEM_MAX_COUNT)
@@ -502,13 +527,19 @@ void WorldSession::HandleLootMasterGiveOpcode(WorldPackets::Loot::MasterLootItem
 
         loot->LogGiven(_player->GetMap(), target->GetName().c_str(), item, "master loot, given");
         // now move item from loot to target inventory
-        if (Item* newitem = target->StoreNewItem(dest, item.itemid, true, item.randomBonusListId, item.GetAllowedLooters(), item.context, &item.BonusListIDs))
+        bool hadBoundItemObjective = false;
+        Item* newitem = target->StoreNewItem(dest, item.itemid, true, item.randomBonusListId, item.GetAllowedLooters(), item.context, &item.BonusListIDs,
+            true, &hadBoundItemObjective);
+        if (newitem)
         {
             aeResult.Add(newitem, item.count, loot->loot_type, loot->GetDungeonEncounterId());
             target->ShareDungeonLootAppearance(item);
         }
         else
             target->ApplyItemLootedSpell(sObjectMgr->GetItemTemplate(item.itemid));
+
+        if (newitem || hadBoundItemObjective)
+            aeResult.AddPendingQuestLootShare(loot, req.LootListID, item.count);
 
         // mark as looted
         item.count = 0;

@@ -321,6 +321,7 @@ struct TC_GAME_API Loot
     ObjectGuid const& GetLootMasterGUID() const { return _lootMaster; }
     uint32 GetDungeonEncounterId() const { return _dungeonEncounterId; }
     void SetDungeonEncounterId(uint32 dungeonEncounterId) { _dungeonEncounterId = dungeonEncounterId; }
+    bool IsPersonalLoot() const { return _isPersonalLoot; }
 
     bool isLooted() const { return gold == 0 && unlootedCount == 0; }
     // isLooted, but money and shares that only bot players (WorldSession::IsBot) may take are not counted: a player's skinning is not
@@ -339,6 +340,10 @@ struct TC_GAME_API Loot
     void RemoveLooter(ObjectGuid GUID) { PlayersLooting.erase(GUID); }
 
     bool HasAllowedLooter(ObjectGuid const& looter) const;
+    // Per-recipient FFA share access for the loot-sharing coordinator. Unlike
+    // LootItemInSlot these do not open or mark an item merely by inspecting it.
+    bool CanLootFFAItemFor(ObjectGuid const& playerGuid, uint32 lootListId) const;
+    bool MarkFFAItemLootedFor(ObjectGuid const& playerGuid, uint32 lootListId);
 
     void generateMoneyLoot(uint32 minAmount, uint32 maxAmount);
     bool FillLoot(uint32 lootId, LootStore const& store, Player* lootOwner, bool personal, bool noEmptyError = false, uint16 lootMode = LOOT_MODE_DEFAULT, ItemContext context = ItemContext::NONE);
@@ -378,12 +383,20 @@ private:
     GuidUnorderedSet _allowedLooters;
     bool _wasOpened;                                                // true if at least one player received the loot content
     bool _changed;
+    bool _isPersonalLoot;                                           // true when FillLoot generated owner-only entitlements
     uint32 _dungeonEncounterId;
 };
 
 class TC_GAME_API AELootResult
 {
 public:
+    struct PendingQuestLootShare
+    {
+        Loot* loot;
+        uint32 lootListId;
+        uint32 count;
+    };
+
     struct ResultValue
     {
         Item* item;
@@ -395,12 +408,16 @@ public:
     typedef std::vector<ResultValue> OrderedStorage;
 
     void Add(Item* item, uint8 count, LootType lootType, uint32 dungeonEncounterId);
+    void AddPendingQuestLootShare(Loot* loot, uint32 lootListId, uint32 count);
 
     OrderedStorage::const_iterator begin() const;
     OrderedStorage::const_iterator end() const;
 
     OrderedStorage _byOrder;
     std::unordered_map<Item*, OrderedStorage::size_type> _byItem;
+    // Core-owned post-notification work: quest loot sharing runs only after the
+    // native auto-store or master-give transaction has committed successfully.
+    std::vector<PendingQuestLootShare> _pendingQuestLootShares;
 };
 
 #endif // Loot_h__
