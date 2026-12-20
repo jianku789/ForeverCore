@@ -106,7 +106,7 @@ bool FarSameMapTravelGate(BotSnapshotView const& s, BotAI& ai,
         for (auto const& off : s.raw().quest_discovery.quest_offers)
         {
             bool giver_inscan = false;
-            for (auto const& u : s.raw().combat.nearby_friends)
+            for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
                 if (u.guid == off.giver) { giver_inscan = true; break; }
             if (!giver_inscan)
                 for (auto const& o : s.raw().world_objects.nearby_objects)

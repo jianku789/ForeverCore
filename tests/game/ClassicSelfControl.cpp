@@ -519,6 +519,44 @@ TEST_CASE("SelfControl: grouped self-bot can recover from full bags", "[SelfCont
     CHECK(gate.find("(s.in_group() && !s.raw().self_bot)") != std::string::npos);
 }
 
+TEST_CASE("Quest routing: creature givers come from the dedicated index", "[QuestRouting]")
+{
+    auto body = [](std::string const& text, char const* signature)
+    {
+        size_t const begin = text.find(signature);
+        INFO(signature);
+        REQUIRE(begin != std::string::npos);
+        size_t const end = text.find("\n}\n", begin);
+        REQUIRE(end != std::string::npos);
+        return text.substr(begin, end - begin);
+    };
+
+    std::string const quest = ReadSourceFile(ModuleDir() / "Bot/States/Rules/QuestRules.cpp");
+    for (char const* fn : { "bool QuestTurninFire(", "bool QuestAcceptFire(", "bool QuestAutoAcceptFire(",
+                            "bool WalkToKnownHubGate(", "bool WalkToKnownHubFire(", "bool QuestPursueGoalGate(" })
+    {
+        std::string const code = body(quest, fn);
+        INFO(fn);
+        CHECK(code.find("quest_discovery.nearby_quest_givers") != std::string::npos);
+        CHECK(code.find("combat.nearby_friends") == std::string::npos);
+    }
+
+    std::string const guide = ReadSourceFile(ModuleDir() / "Bot/States/Rules/GuideRules.cpp");
+    std::string const find_npc = body(guide, "Found FindNpc(");
+    CHECK(find_npc.find("quest_discovery.nearby_quest_givers") != std::string::npos);
+    CHECK(find_npc.find("if (!f.ok && !quest_giver_only)") != std::string::npos);
+    std::string const at_target = body(guide, "bool AtTarget(");
+    CHECK(at_target.find("FindNpc(s, v.npc, quest_interaction)") != std::string::npos);
+
+    std::string const companion = ReadSourceFile(ModuleDir() / "Bot/States/Rules/CompanionQuestRules.cpp");
+    std::string const find_pos = body(companion, "bool FindPos(");
+    CHECK(find_pos.find("quest_discovery.nearby_quest_givers") != std::string::npos);
+    CHECK(find_pos.find("combat.nearby_friends") == std::string::npos);
+
+    std::string const far_travel = ReadSourceFile(ModuleDir() / "Bot/States/Rules/FarTravelRules.cpp");
+    CHECK(body(far_travel, "bool FarSameMapTravelGate(").find("combat.nearby_friends") == std::string::npos);
+}
+
 TEST_CASE("SelfControl: every idle rule prefix still names a rule in the source", "[SelfControl]")
 {
     // An upstream rename would silently ungate a rule. Collect the rule names the module uses and the prefixes the map tests.

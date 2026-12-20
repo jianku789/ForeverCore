@@ -35,18 +35,28 @@ constexpr float kUseRange = 4.5f;    // accept / turn in / train / bind / flight
 
 struct Found { bool ok = false; ObjectGuid guid; float x = 0.f, y = 0.f, z = 0.f; };
 
-Found FindNpc(BotSnapshotView const& s, uint32 entry)
+Found FindNpc(BotSnapshotView const& s, uint32 entry, bool quest_giver_only)
 {
     Found f;
     if (!entry) return f;
     float bx, by, bz; s.position(bx, by, bz);
     float best = std::numeric_limits<float>::max();
-    for (auto const& u : s.raw().combat.nearby_friends)
+    auto consider = [&](std::vector<NearbyUnit> const& units)
     {
-        if (u.entry != entry) continue;
-        float const d = (u.x - bx) * (u.x - bx) + (u.y - by) * (u.y - by);
-        if (d < best) { best = d; f.ok = true; f.guid = u.guid; f.x = u.x; f.y = u.y; f.z = u.z; }
-    }
+        for (auto const& u : units)
+        {
+            if (u.entry != entry) continue;
+            float const d = (u.x - bx) * (u.x - bx) + (u.y - by) * (u.y - by);
+            if (d < best) { best = d; f.ok = true; f.guid = u.guid; f.x = u.x; f.y = u.y; f.z = u.z; }
+        }
+    };
+    // Creature quest targets must come from the dedicated eligibility-filtered
+    // index, not the nearest-12 combat list (which drops questgivers at busy hubs).
+    consider(s.raw().quest_discovery.nearby_quest_givers);
+    // Trainers / flight masters / innkeepers may not be questgivers; keep the
+    // generic friendly list for those, and as a fallback for non-quest actions.
+    if (!f.ok && !quest_giver_only)
+        consider(s.raw().combat.nearby_friends);
     return f;
 }
 
@@ -114,7 +124,8 @@ bool GuideLogDue(uint64 guid, uint32 now_ms)
 template <typename Act>
 bool AtTarget(BotSnapshotView const& s, BotAI& ai, BotIntentEmitter& emit, GuideView const& v, char const* tag, uint32 now_ms, Act&& act)
 {
-    Found f = FindNpc(s, v.npc);
+    bool const quest_interaction = v.act == GuideAct::Accept || v.act == GuideAct::Turnin;
+    Found f = FindNpc(s, v.npc, quest_interaction);
     if (!f.ok) f = FindObject(s, v.object);
     if (f.ok)
     {

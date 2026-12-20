@@ -20169,15 +20169,13 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
             const bool no_quests = !s.has_current_objective();
             // Three-tier attract radius:
             //  - no quests / has offer or turnin → 500y aggressive seek.
-            //    Snapshot's nearby_friends carries 40y entries everywhere
-            //    plus hub-extended quest-giver entries up to 500y when the
-            //    bot stands inside a capital cluster (see the hub-aware
-            //    scan in BotSnapshotBuilder). In wilderness, nearby_friends
-            //    only ever has ≤ 40y entries — the 500y attract collapses
-            //    to whatever is actually present. In a city it lets the
-            //    rule walk the full cluster radius to reach an actionable
-            //    giver instead of capping out at 40y and oscillating
-            //    around the centroid forever.
+            //    Snapshot's nearby_quest_givers carries eligible creature
+            //    givers up to 500y when the bot stands inside a capital
+            //    cluster (see the hub-aware scan in BotSnapshotBuilder);
+            //    combat.nearby_friends is capped by combat relevance and
+            //    may drop them at a busy hub. In a city the dedicated
+            //    index lets the rule walk the full cluster radius to reach
+            //    an actionable giver instead of oscillating forever.
             //  - quests in pursuit → 15y opportunistic (don't abandon
             //                        current objective for every passing
             //                        giver)
@@ -20207,7 +20205,7 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
 
             auto consider = [&](ObjectGuid giver)
             {
-                for (auto const& u : s.raw().combat.nearby_friends)
+                for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
                     if (u.guid == giver)
                     {
                         const float dx = u.x - bx, dy = u.y - by, dz = u.z - bz;
@@ -22052,7 +22050,7 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
             {
                 for (auto const& tin : s.raw().quest_discovery.quest_turnins)
                 {
-                    for (auto const& u : s.raw().combat.nearby_friends)
+                    for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
                     {
                         if (u.guid != tin.giver) continue;
                         const float dx = u.x - bx, dy = u.y - by;
@@ -22070,7 +22068,7 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
             {
                 for (auto const& off : s.raw().quest_discovery.quest_offers)
                 {
-                    for (auto const& u : s.raw().combat.nearby_friends)
+                    for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
                     {
                         if (u.guid != off.giver) continue;
                         const float dx = u.x - bx, dy = u.y - by;

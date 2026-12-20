@@ -128,7 +128,7 @@ bool QuestTurninFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView cons
             continue;
         float gx = 0.f, gy = 0.f, gz = 0.f;
         bool  found_pos = false;
-        for (auto const& u : s.raw().combat.nearby_friends)
+        for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
             if (u.guid == tin.giver) { gx = u.x; gy = u.y; gz = u.z; found_pos = true; break; }
         if (!found_pos)
             for (auto const& o : s.raw().world_objects.nearby_objects)
@@ -259,7 +259,7 @@ bool QuestAcceptFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView cons
     {
         float gx = 0.f, gy = 0.f, gz = 0.f;
         bool  found_pos = false;
-        for (auto const& u : s.raw().combat.nearby_friends)
+        for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
             if (u.guid == off.giver) { gx = u.x; gy = u.y; gz = u.z; found_pos = true; break; }
         if (!found_pos)
             for (auto const& o : s.raw().world_objects.nearby_objects)
@@ -362,7 +362,7 @@ bool QuestAutoAcceptFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView 
         if (!off.auto_accept) continue;
         float gx = 0.f, gy = 0.f, gz = 0.f;
         bool  found_pos = false;
-        for (auto const& u : s.raw().combat.nearby_friends)
+        for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
             if (u.guid == off.giver) { gx = u.x; gy = u.y; gz = u.z; found_pos = true; break; }
         if (!found_pos)
             for (auto const& o : s.raw().world_objects.nearby_objects)
@@ -540,7 +540,7 @@ bool WalkToKnownHubGate(BotSnapshotView const& s, BotAI& ai,
     bool wk_has_inscan_offer = false;
     for (auto const& off : s.raw().quest_discovery.quest_offers)
     {
-        for (auto const& u : s.raw().combat.nearby_friends)
+        for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
             if (u.guid == off.giver) { wk_has_inscan_offer = true; break; }
         if (wk_has_inscan_offer) break;
         for (auto const& o : s.raw().world_objects.nearby_objects)
@@ -637,7 +637,7 @@ bool WalkToKnownHubFire(BotSnapshotView const& s, BotAI& ai,
     for (auto const& off : s.raw().quest_discovery.quest_offers)
     {
         float gx = 0.f, gy = 0.f, gz = 0.f; bool found = false;
-        for (auto const& u : s.raw().combat.nearby_friends)
+        for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
             if (u.guid == off.giver) { gx = u.x; gy = u.y; gz = u.z; found = true; break; }
         if (!found)
             for (auto const& o : s.raw().world_objects.nearby_objects)
@@ -845,7 +845,7 @@ bool QuestPursueGoalGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView 
     for (auto const& off : s.raw().quest_discovery.quest_offers)
     {
         bool giver_inscan = false;
-        for (auto const& u : s.raw().combat.nearby_friends)
+        for (auto const& u : s.raw().quest_discovery.nearby_quest_givers)
             if (u.guid == off.giver) { giver_inscan = true; break; }
         if (!giver_inscan)
             for (auto const& o : s.raw().world_objects.nearby_objects)
