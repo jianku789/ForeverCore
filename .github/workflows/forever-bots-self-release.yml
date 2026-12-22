@@ -1,0 +1,355 @@
+name: Forever Bots Self Release
+
+on:
+  push:
+    branches:
+      - forever-bots-self
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: forever-bots-self-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CMAKE_BUILD_TYPE: Release
+  MYSQL_ROOT_DIR: C:/Program Files/MySQL/MySQL Server 8.0
+  OPENSSL_ROOT_DIR: C:/libs/openssl
+  PACKAGE_NAME: forever-bots-self-windows-x64
+
+jobs:
+  windows-x64-release:
+    name: Windows x64 Release / GitHub Release
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout forever-bots-self
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Get current OpenSSL version
+        id: openssl-info
+        shell: pwsh
+        run: |
+          $VersionsUrl = "https://api.github.com/repos/slproweb/opensslhashes/contents/win32_openssl_hashes.json"
+          $Headers = @{
+            Accept = "application/vnd.github.raw+json"
+            Authorization = "Bearer ${{ github.token }}"
+          }
+          $openSSL = (Invoke-RestMethod $VersionsUrl -Headers $Headers).files.PSObject.Properties |
+            Select-Object -ExpandProperty Value |
+            Where-Object { $_.arch -eq 'INTEL' } |
+            Where-Object { $_.bits -eq '64' } |
+            Where-Object { $_.light -eq $false } |
+            Where-Object { $_.installer -eq 'exe' } |
+            Sort-Object -Descending @{ Expression = { [version]$_.basever } } |
+            Select-Object -First 1
+          if (-not $openSSL) {
+            throw "Could not find a 64-bit full OpenSSL 3.x installer"
+          }
+          [System.String]::Format("cache-key=openssl-{0}-win-{1}-{2}", $openSSL.basever, $openSSL.arch, $openSSL.bits) >> $env:GITHUB_OUTPUT
+          [System.String]::Format("url={0}", $openSSL.url) >> $env:GITHUB_OUTPUT
+
+      - name: Cache OpenSSL
+        id: cache-openssl
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.OPENSSL_ROOT_DIR }}
+          key: ${{ steps.openssl-info.outputs.cache-key }}
+
+      - name: Download and install OpenSSL 3.x
+        if: ${{ steps.cache-openssl.outputs.cache-hit != 'true' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:TEMP 'openssl-ci.exe'
+          (New-Object System.Net.WebClient).DownloadFile("${{ steps.openssl-info.outputs.url }}", $installer)
+          $process = Start-Process -Wait -PassThru -FilePath $installer -ArgumentList "/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/DIR=$env:OPENSSL_ROOT_DIR"
+          if ($process.ExitCode -ne 0) {
+            throw "OpenSSL installer failed with exit code $($process.ExitCode)"
+          }
+          & "$env:OPENSSL_ROOT_DIR/bin/openssl.exe" version
+          if ($LASTEXITCODE -ne 0) {
+            throw "OpenSSL installation check failed"
+          }
+
+      - name: Download and install Boost
+        id: install-boost
+        uses: MarkusJx/install-boost@v2
+        with:
+          boost_version: 1.84.0
+          link: static
+          platform_version: 2022
+          toolset: msvc
+
+      - name: Initialize Visual Studio Environment
+        uses: egor-tensin/vs-shell@v2
+        with:
+          arch: x64
+
+      - name: Configure CMake (Release + PlayerbotV2)
+        env:
+          BOOST_ROOT: ${{ steps.install-boost.outputs.BOOST_ROOT }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -G Ninja -S "$env:GITHUB_WORKSPACE" -B "$env:GITHUB_WORKSPACE/build" `
+            -DCMAKE_BUILD_TYPE="$env:CMAKE_BUILD_TYPE" `
+            -DSERVERS=ON `
+            -DSCRIPTS=static `
+            -DTOOLS=OFF `
+            -DBUILD_TESTING=OFF `
+            -DBUILD_PLAYERBOT_V2=ON `
+            -DBUILD_LAZY_KEY=ON `
+            -DPLAYERBOT_V2_HIRE=ON `
+            -DCOPY_CONF=ON `
+            -DEMBED_BUILD_PATHS=OFF `
+            -DWITH_WARNINGS=OFF `
+            -DWITH_WARNINGS_AS_ERRORS=OFF
+          if ($LASTEXITCODE -ne 0) {
+            throw "CMake configure failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Build worldserver
+        env:
+          BOOST_ROOT: ${{ steps.install-boost.outputs.BOOST_ROOT }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build "$env:GITHUB_WORKSPACE/build" --config "$env:CMAKE_BUILD_TYPE" --target worldserver --parallel 4
+          if ($LASTEXITCODE -ne 0) {
+            throw "CMake build failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Assemble release package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = $env:GITHUB_WORKSPACE
+          $runtimeDir = Join-Path $workspace "build/bin/$env:CMAKE_BUILD_TYPE"
+          $distDir = Join-Path $workspace 'dist'
+          $packageRoot = Join-Path $distDir $env:PACKAGE_NAME
+
+          if (Test-Path -LiteralPath $distDir) {
+            Remove-Item -LiteralPath $distDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $packageRoot -Force | Out-Null
+
+          # Server executable and DLLs produced by the build.
+          foreach ($file in @('worldserver.exe', 'openssl_ed25519.dll')) {
+            $source = Join-Path $runtimeDir $file
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+              throw "Missing build output: $source"
+            }
+            Copy-Item -LiteralPath $source -Destination $packageRoot
+          }
+
+          # MySQL client library and OpenSSL runtime, matching the repository's Win x64 build.
+          $libMySQL = Join-Path $env:MYSQL_ROOT_DIR 'lib/libmysql.dll'
+          if (-not (Test-Path -LiteralPath $libMySQL -PathType Leaf)) {
+            throw "Missing MySQL client library: $libMySQL"
+          }
+          Copy-Item -LiteralPath $libMySQL -Destination $packageRoot
+
+          $mysqlSslDlls = Get-ChildItem -Path (Join-Path $env:MYSQL_ROOT_DIR 'bin') -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'libcrypto*.dll' -or $_.Name -like 'libssl*.dll' }
+          foreach ($dll in $mysqlSslDlls) {
+            Copy-Item -LiteralPath $dll.FullName -Destination $packageRoot -Force
+          }
+
+          $opensslDlls = Get-ChildItem -Path (Join-Path $env:OPENSSL_ROOT_DIR 'bin') -File |
+            Where-Object { $_.Name -like 'libcrypto*.dll' -or $_.Name -like 'libssl*.dll' -or $_.Name -like 'legacy*.dll' }
+          foreach ($dll in $opensslDlls) {
+            Copy-Item -LiteralPath $dll.FullName -Destination $packageRoot -Force
+          }
+          foreach ($pattern in @('libcrypto*.dll', 'libssl*.dll')) {
+            if (-not (Get-ChildItem -Path $packageRoot -Filter $pattern -File)) {
+              throw "Missing OpenSSL runtime DLL matching $pattern"
+            }
+          }
+
+          # Server config template and module configs copied by the worldserver POST_BUILD step.
+          $distTemplate = Join-Path $runtimeDir 'worldserver.conf.dist'
+          $buildConfDir = Join-Path $runtimeDir 'worldserver.conf.d'
+          if (-not (Test-Path -LiteralPath $distTemplate -PathType Leaf)) {
+            throw "Missing generated worldserver.conf.dist: $distTemplate"
+          }
+          if (-not (Test-Path -LiteralPath $buildConfDir -PathType Container)) {
+            throw "Missing generated worldserver.conf.d: $buildConfDir"
+          }
+          Copy-Item -LiteralPath $distTemplate -Destination $packageRoot
+          Copy-Item -LiteralPath $buildConfDir -Destination $packageRoot -Recurse
+
+          # PlayerbotV2 default configs are copied by its ALL target, which is not part of --target worldserver.
+          foreach ($name in @('zz-forever-bots.conf', 'zz-forever-lfg.conf', 'zz-forever-classic-log.conf')) {
+            $source = Join-Path $workspace "src/modules/PlayerbotV2/conf/$name"
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+              throw "Missing PlayerbotV2 config: $source"
+            }
+            Copy-Item -LiteralPath $source -Destination (Join-Path $packageRoot 'worldserver.conf.d') -Force
+          }
+
+          # Runtime migrations and the shared database seed files needed by the module.
+          $sqlDir = Join-Path $packageRoot 'sql'
+          New-Item -ItemType Directory -Path $sqlDir -Force | Out-Null
+          foreach ($name in @('playerbot_shared', 'playerbot_v2')) {
+            $source = Join-Path $workspace "sql/$name"
+            if (-not (Test-Path -LiteralPath $source -PathType Container)) {
+              throw "Missing SQL directory: $source"
+            }
+            Copy-Item -LiteralPath $source -Destination $sqlDir -Recurse
+          }
+          if (-not (Get-ChildItem -Path (Join-Path $sqlDir 'playerbot_v2') -Filter '*.sql' -File)) {
+            throw 'No PlayerbotV2 migrations found'
+          }
+
+          # Client add-ons maintained by this branch.
+          $addonsDir = Join-Path $packageRoot 'AddOns'
+          New-Item -ItemType Directory -Path $addonsDir -Force | Out-Null
+          foreach ($addon in Get-ChildItem -LiteralPath (Join-Path $workspace 'src/modules/PlayerbotV2/Addon') -Directory) {
+            Copy-Item -LiteralPath $addon.FullName -Destination $addonsDir -Recurse
+          }
+          Copy-Item -LiteralPath (Join-Path $workspace 'src/modules/LazyKey/Addon/LazyKey') -Destination $addonsDir -Recurse
+
+          # Installation reference and deployment notes.
+          $docsDir = Join-Path $packageRoot 'docs'
+          New-Item -ItemType Directory -Path $docsDir -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $workspace 'src/modules/PlayerbotV2/INSTALL.md') -Destination $docsDir
+
+          $readme = @'
+          Forever Bots Self - Windows x64 Release 自动构建
+          =================================================
+
+          提交: @COMMIT_SHA@
+          分支: @REF_NAME@
+          工作流运行: @RUN_URL@
+          构建时间 (UTC): @BUILD_TIME@
+
+          本压缩包只包含 worldserver 及其 PlayerbotV2/LazyKey 相关文件，不包含 bnetserver、
+          auth/characters/world 的完整 TDB 数据库，也不包含通用的 Linux 服务端。
+
+          包含内容
+          --------
+          worldserver.exe                         编译产物（Release, MSVC x64, SCRIPTS=static）
+          *.dll                                   随包运行时依赖（包括 openssl_ed25519）
+          worldserver.conf.dist / worldserver.conf.d\   配置模板和默认模块配置
+          AddOns\                                  ForeverBots 及同仓辅助插件、LazyKey
+          sql\playerbot_shared\                    共享库 playerbot 的初始 schema + data（仅首次）
+          sql\playerbot_v2\                        模块启动时自动应用的迁移（源码级新迁移需要时同步）
+          docs\INSTALL.md                           模块安装与配置说明
+
+          使用前请先备份数据库、旧的可执行文件和配置。建议把压缩包解压到固定目录，例如
+          C:\ForeverCore-self。
+
+          1. 已有服务器：替换 worldserver.exe 和随包 DLL；把新的 worldserver.conf.d 配置与已有配置
+             合并，不要直接覆盖自己的 worldserver.conf 或已有配置。worldserver.conf.dist 是模板。
+          2. 配置 worldserver.conf 中的 SourceDirectory 指向解压目录，例如 C:/ForeverCore-self
+             （建议使用带正斜杠的绝对路径）。模块从 <SourceDirectory>\sql\playerbot_v2 读取迁移。
+             源码目录和运行目录不同时，更新后也要把新的 sql\playerbot_v2 放到 SourceDirectory 下。
+          3. 只有首次建立共享库时才需要执行（已有 playerbot 库不要重复导入 data）：
+               mysql -u<user> -p < sql\playerbot_shared\playerbot_shared_schema.sql
+               mysql -u<user> -p playerbot < sql\playerbot_shared\playerbot_shared_data.sql
+             模块的 playerbot_v2 迁移会在启动时自动应用；完整安装步骤见 docs\INSTALL.md。
+          4. 将 AddOns 下的文件夹复制到客户端对应的 Interface\AddOns 目录（例如
+             _forever_\Interface\AddOns）；文件夹名称保持不变。ForeverBots 可与 ForeverBotsLang 配合，
+             其余插件是同仓提供的辅助/可选插件。
+          5. 从解压目录运行 worldserver.exe，确认启动日志没有 PlayerbotV2 的迁移或依赖错误。
+
+          CI 构建参数：CMAKE_BUILD_TYPE=Release, SERVERS=ON, SCRIPTS=static, TOOLS=OFF,
+          BUILD_TESTING=OFF, BUILD_PLAYERBOT_V2=ON, BUILD_LAZY_KEY=ON, PLAYERBOT_V2_HIRE=ON,
+          COPY_CONF=ON, EMBED_BUILD_PATHS=OFF。
+          '@
+          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $readme = $readme.Replace('@COMMIT_SHA@', $env:GITHUB_SHA)
+          $readme = $readme.Replace('@REF_NAME@', $env:GITHUB_REF_NAME)
+          $readme = $readme.Replace('@RUN_URL@', $runUrl)
+          $readme = $readme.Replace('@BUILD_TIME@', (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss'))
+          Set-Content -LiteralPath (Join-Path $packageRoot 'README.txt') -Value $readme -Encoding utf8
+
+          # Verify the staged server can load its DLLs and run its built-in version check.
+          Push-Location $packageRoot
+          try {
+            & .\worldserver.exe --version
+            if ($LASTEXITCODE -ne 0) {
+              throw "worldserver.exe --version failed with exit code $LASTEXITCODE"
+            }
+          }
+          finally {
+            Pop-Location
+          }
+
+          # Zip the single top-level package folder and write a checksum for the uploaded asset.
+          $zipPath = Join-Path $distDir "$env:PACKAGE_NAME.zip"
+          Compress-Archive -LiteralPath $packageRoot -DestinationPath $zipPath -CompressionLevel Optimal
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+            throw "Package archive was not created: $zipPath"
+          }
+          $shaPath = "$zipPath.sha256"
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath $shaPath -Value "$hash  $env:PACKAGE_NAME.zip" -Encoding ascii
+
+          Write-Output "Package: $zipPath"
+          Write-Output "SHA256: $hash"
+          Get-ChildItem -LiteralPath $packageRoot | Select-Object Name, Length
+
+      - name: Upload package to workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: forever-bots-self-windows-x64
+          path: |
+            dist/forever-bots-self-windows-x64.zip
+            dist/forever-bots-self-windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: forever-bots-self-build-${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $title = "Forever Bots Self $shortSha (run $env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT)"
+          $zipPath = Join-Path $env:GITHUB_WORKSPACE "dist/$env:PACKAGE_NAME.zip"
+          $shaPath = "$zipPath.sha256"
+          $notesPath = Join-Path $env:GITHUB_WORKSPACE 'dist/release-notes.md'
+          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+
+          $notes = @"
+          ## Forever Bots Self Windows x64
+
+          - 分支：``$env:GITHUB_REF_NAME``
+          - 提交：``$env:GITHUB_SHA``
+          - 工作流：[$env:GITHUB_RUN_ID]($runUrl)
+          - 配置：Release / MSVC x64 / SCRIPTS=static / BUILD_PLAYERBOT_V2=ON / BUILD_LAZY_KEY=ON / TOOLS=OFF
+
+          ### 下载与校验
+
+          - ``$env:PACKAGE_NAME.zip``：解压后包含 worldserver、模块配置、迁移 SQL、插件和 ``README.txt``。
+          - ``$env:PACKAGE_NAME.zip.sha256``：压缩包的 SHA-256。
+
+          这是由 ``forever-bots-self`` 分支自动生成的预发布构建。部署前请阅读包内 ``README.txt``，
+          设置 ``SourceDirectory``，并备份现有服务端和数据库。
+          "@
+          Set-Content -LiteralPath $notesPath -Value $notes -Encoding utf8
+
+          gh release create $env:RELEASE_TAG $zipPath $shaPath `
+            --repo $env:GITHUB_REPOSITORY `
+            --target $env:GITHUB_SHA `
+            --title $title `
+            --notes-file $notesPath `
+            --prerelease
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release create failed with exit code $LASTEXITCODE"
+          }
+
+          $releaseUrl = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json url --jq .url
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release was created but could not be queried with gh"
+          }
+          Write-Output "Published release: $releaseUrl"

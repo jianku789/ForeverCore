@@ -1,0 +1,69 @@
+{
+  "version": 4,
+  "configurePresets": [
+    {
+      "name": "forever-bots-x64-debug",
+      "displayName": "Forever Bots x64 Debug",
+      "description": "Worldserver with static scripts and PlayerbotV2 for Visual Studio debugging",
+      "generator": "Visual Studio 18 2026",
+      "binaryDir": "${sourceDir}/out/build/forever-bots-debug",
+      "cacheVariables": {
+        "BOOST_ROOT": "D:/Libraries/boost_1_93_0",
+        "OPENSSL_ROOT_DIR": "D:/Libraries/openssl-3.6.5",
+        "MYSQL_INCLUDE_DIR": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/include",
+        "MYSQL_LIBRARY": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/lib/libmysql.lib",
+        "MYSQL_EXECUTABLE": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/bin/mysql.exe",
+        "SERVERS": "1",
+        "SCRIPTS": "static",
+        "BUILD_PLAYERBOT_V2": "1",
+        "TOOLS": "0"
+      },
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      }
+    },
+    {
+      "name": "forever-bots-x64-release",
+      "displayName": "Forever Bots x64 Release",
+      "description": "Optimized worldserver with static scripts and PlayerbotV2 for Release deployment",
+      "generator": "Visual Studio 18 2026",
+      "binaryDir": "${sourceDir}/out/build/forever-bots-release",
+      "cacheVariables": {
+        "BOOST_ROOT": "D:/Libraries/boost_1_93_0",
+        "OPENSSL_ROOT_DIR": "D:/Libraries/openssl-3.6.5",
+        "MYSQL_INCLUDE_DIR": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/include",
+        "MYSQL_LIBRARY": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/lib/libmysql.lib",
+        "MYSQL_EXECUTABLE": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/bin/mysql.exe",
+        "SERVERS": "1",
+        "SCRIPTS": "static",
+        "BUILD_PLAYERBOT_V2": "1",
+        "TOOLS": "0"
+      },
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "forever-bots-x64-debug",
+      "configurePreset": "forever-bots-x64-debug",
+      "configuration": "Debug",
+      "jobs": 4,
+      "targets": [
+        "worldserver"
+      ]
+    },
+    {
+      "name": "forever-bots-x64-release",
+      "configurePreset": "forever-bots-x64-release",
+      "configuration": "Release",
+      "jobs": 4,
+      "targets": [
+        "worldserver"
+      ]
+    }
+  ]
+}
