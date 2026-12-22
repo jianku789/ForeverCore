@@ -15,7 +15,6 @@ concurrency:
 
 env:
   CMAKE_BUILD_TYPE: Release
-  MYSQL_ROOT_DIR: C:/Program Files/MySQL/MySQL Server 8.0
   OPENSSL_ROOT_DIR: C:/libs/openssl
   PACKAGE_NAME: forever-bots-self-windows-x64
 
@@ -30,6 +29,24 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Locate MySQL client runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $mysql = Get-Command mysql.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $mysql) {
+            throw 'mysql.exe was not found on PATH'
+          }
+          $mysqlRoot = Split-Path -Parent (Split-Path -Parent $mysql.Source)
+          $libMySQL = Get-ChildItem -LiteralPath $mysqlRoot -Filter 'libmysql.dll' -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $libMySQL) {
+            throw "libmysql.dll was not found under $mysqlRoot"
+          }
+          "MYSQL_ROOT_DIR=$mysqlRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "MySQL root: $mysqlRoot"
+          Write-Output "MySQL client DLL: $libMySQL"
 
       - name: Get current OpenSSL version
         id: openssl-info
@@ -149,9 +166,10 @@ jobs:
           }
 
           # MySQL client library and OpenSSL runtime, matching the repository's Win x64 build.
-          $libMySQL = Join-Path $env:MYSQL_ROOT_DIR 'lib/libmysql.dll'
-          if (-not (Test-Path -LiteralPath $libMySQL -PathType Leaf)) {
-            throw "Missing MySQL client library: $libMySQL"
+          $libMySQL = Get-ChildItem -LiteralPath $env:MYSQL_ROOT_DIR -Filter 'libmysql.dll' -File -Recurse |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $libMySQL) {
+            throw "Missing MySQL client library under: $env:MYSQL_ROOT_DIR"
           }
           Copy-Item -LiteralPath $libMySQL -Destination $packageRoot
 
