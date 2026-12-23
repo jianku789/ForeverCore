@@ -18823,6 +18823,10 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
         //   TALKTO                    : 5y interact (uses 2-phase via current_objective rule)
         //   AREATRIGGER               : ignored here (the AT rule handles)
         // Bot's HP / aggression gates apply to combat dispatches.
+        // A guide Work goal owns creature combat in the self-bot. Native code may still use its items and objects, but must
+        // not pull for another quest: two producers alternating actions and announcements was the gear-quest deadlock.
+        GuideView const& guide = s.raw().guide;
+        const bool guide_owns_work = s.raw().self_bot && guide.OwnsWork();
         if (!s.actionable_objectives().empty())
         {
             const uint32 now_ms = s.published_at_ms();
@@ -18838,6 +18842,13 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
             // first match we can fulfill on this tick.
             for (auto const& ao : s.actionable_objectives())
             {
+                const bool creature_objective = ao.type == /*MONSTER*/ 0 || ao.type == /*KILL_WITH_LABEL*/ 21
+                                                 || (ao.type == /*ITEM*/ 1 && ao.source_guid.IsCreature());
+                if (guide_owns_work)
+                {
+                    if (creature_objective) continue;   // idle:guide_follow is the sole active source of quest kills
+                    if (!guide.IsFocus(ao.quest_id)) continue;
+                }
                 // For combat dispatches: only when the bot can actually engage.
                 // Same gates as the original rules.
                 // QUEST kills are NOT personality-gated: Passive means "doesn't
@@ -18947,7 +18958,7 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
             // claiming the dispatch slot every tick.
             // (No Passive gate: quest kills are mandatory work, not optional
             // aggression — see combat_capable above.)
-            if (hp_above_engage_gate)
+            if (!guide_owns_work && hp_above_engage_gate)
             {
                 NearbyUnit const* walk_target = nullptr;
                 float walk_distSq = 1e9f;
@@ -19395,7 +19406,7 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
         // it, and the tank's guard_group chased to protect the straggler — the whole
         // squad oscillated off the Helix route (observed live 2026-06-26). Boss
         // progression owns target selection during the run (mirrors pursue_quest_goal).
-        if (hp_above_engage_gate &&
+        if (!guide_owns_work && hp_above_engage_gate &&
             !ai.dungeon_run_engaged() &&   // also while the owner's follow order suspends the autopilot
             s.has_current_objective() &&
             (s.current_objective().type == /*MONSTER*/ 0 ||
@@ -19476,7 +19487,7 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
         // Uses the bot's active map difficulty so heroic-only quest drops
         // resolve correctly. Same range / engage gates as quest_kill.
         // No Passive gate: quest collect-kills are mandatory work.
-        if (hp_above_engage_gate &&
+        if (!guide_owns_work && hp_above_engage_gate &&
             s.has_current_objective() && s.current_objective().type == /*ITEM*/ 1)
         {
             const auto& obj = s.current_objective();
@@ -19607,6 +19618,7 @@ bool AutoactDispatch(BotSnapshotView const& s, BotAI& ai,
             }
         }
         if (agg != Aggression::Passive && !ai.owner_passive() && hp_above_engage_gate && mana_ok_to_pull && !_has_quest_engage_target &&
+            !guide_owns_work &&
             !_far_travel_objective && !_guide_no_grind && !_quest_go_target)
         {
             // Engage range / level band scale with Aggression. Aggressive bots

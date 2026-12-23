@@ -791,6 +791,8 @@ struct SelfState
     // announcements
     uint8 announce = 1;
     std::string announce_key;
+    std::string announce_candidate;
+    uint32 announce_candidate_at = 0;    // game seconds when the candidate first appeared
     uint32 announce_at = 0;              // game seconds of the last queued line
     std::vector<std::string> announce_queue;
 };
@@ -1016,6 +1018,9 @@ void SetAnnounce(uint64 guid, uint8 mode)
     SelfState& s = g_self[guid];
     s.announce = mode;
     s.announce_key.clear();
+    s.announce_candidate.clear();
+    s.announce_candidate_at = 0;
+    s.announce_at = 0;
 }
 
 uint8 AnnounceMode(uint64 guid)
@@ -1041,7 +1046,12 @@ bool DescribeRule(BotSnapshot const& s, std::string const& rule, std::string& ke
     GuideView const& gv = s.guide;
     // Scoon 2026-12-01: the guide's rule reports the act it fired (idle:guide_accept, guide_turnin, guide_work_kill, ...), not
     // idle:guide_follow, so match any guide_ name: no guide step was ever announced.
-    if (has("guide_") && gv.active)
+    // Native item / object / movement helpers are allowed to act for the guide's Work focus. Report those as the guide's task
+    // too, so the announcement cannot alternate between the guide key and the native current-quest key during one goal.
+    bool const guide_owned_native = gv.OwnsWork()
+        && (has("quest_batch:") || has("quest_use_") || has("quest_collect_") || has("quest_loot_") || has("quest_path")
+            || has("walk_to_quest_friend"));
+    if ((has("guide_") || guide_owned_native) && gv.active)
     {
         key = Trinity::StringFormat("g:{}:{}:{}", gv.gen, gv.step, uint32(gv.goal));
         switch (gv.act)
@@ -1102,19 +1112,39 @@ void SelfAnnounce(BotSnapshot const& s, std::string const& rule)
     auto it = g_self.find(guid);
     if (it == g_self.end() || !it->second.session || !it->second.announce) return;
     SelfState& st = it->second;
-    if (key == st.announce_key) return;
-    if (now - st.announce_at < 5 && !st.announce_queue.empty()) return;   // a burst of rule changes: the first line stands
+    constexpr uint32 kStableSec = 2;
+    constexpr uint32 kGapSec = 5;
+    if (key == st.announce_key)
+    {
+        st.announce_candidate.clear();
+        st.announce_candidate_at = 0;
+        return;
+    }
+    // Require a genuinely new action to survive one worker tick before it can replace the current line. The old test used
+    // `!announce_queue.empty()` as its throttle, but SelfTick drains the queue every tick, so alternating rule names slipped
+    // through and produced a new chat line every tick.
+    if (key != st.announce_candidate)
+    {
+        st.announce_candidate = key;
+        st.announce_candidate_at = now;
+        return;
+    }
+    if (now - st.announce_candidate_at < kStableSec) return;
+    if (st.announce_at && now - st.announce_at < kGapSec) return;
     st.announce_key = key;
+    st.announce_candidate.clear();
+    st.announce_candidate_at = 0;
     st.announce_at = now;
     if (st.announce_queue.size() >= 3) st.announce_queue.erase(st.announce_queue.begin());
     st.announce_queue.push_back(text);
 }
 
-bool IsQuestTargetMob(BotSnapshot const& s, uint32 creature_entry)
+bool IsQuestTargetMob(BotSnapshot const& s, uint32 creature_entry, GuideView const* guide)
 {
     if (!creature_entry) return false;
     for (auto const& q : s.quest_log.quests)
     {
+        if (guide && !guide->IsFocus(q.quest_id)) continue;
         if (q.state == 1 || q.unachievable) continue;
         for (auto const& o : q.objectives)
         {
@@ -1137,11 +1167,12 @@ bool IsQuestTargetMob(BotSnapshot const& s, uint32 creature_entry)
     return false;
 }
 
-bool IsQuestTargetObject(BotSnapshot const& s, uint32 go_entry)
+bool IsQuestTargetObject(BotSnapshot const& s, uint32 go_entry, GuideView const* guide)
 {
     if (!go_entry) return false;
     for (auto const& q : s.quest_log.quests)
     {
+        if (guide && !guide->IsFocus(q.quest_id)) continue;
         if (q.state == 1 || q.unachievable) continue;
         for (auto const& o : q.objectives)
         {

@@ -66,9 +66,9 @@ void SelfAnnounce(BotSnapshot const& s, std::string const& rule);
 
 // Quest targets (Scoon 2026-12-01): does a creature / gameobject of this entry advance an unfinished objective of a quest in the
 // log - a kill (or a kill-credit alias), or a drop / loot of a quest item? A questing self bot fights only these, and whatever
-// attacks it; the guide's Work goals attack them and patrol the goal's hotspots in between instead of grinding.
-bool IsQuestTargetMob(BotSnapshot const& s, uint32 creature_entry);
-bool IsQuestTargetObject(BotSnapshot const& s, uint32 go_entry);
+// attacks it. When a guide is supplied, only quests in that guide's focus qualify.
+bool IsQuestTargetMob(BotSnapshot const& s, uint32 creature_entry, GuideView const* guide = nullptr);
+bool IsQuestTargetObject(BotSnapshot const& s, uint32 go_entry, GuideView const* guide = nullptr);
 
 } // namespace Guide
 } // namespace Playerbot

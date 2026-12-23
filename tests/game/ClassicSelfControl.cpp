@@ -22,6 +22,7 @@
 
 #include "../../src/modules/PlayerbotV2/Bot/SelfControl.h"
 #include "../../src/modules/PlayerbotV2/Bot/QuestPickerPolicy.h"
+#include "../../src/modules/PlayerbotV2/Bot/Guide/GuideView.h"
 #include "../../src/modules/PlayerbotV2/Session/SelfBotController.h"
 #include "../../src/modules/PlayerbotV2/Bot/ClassTables.h"
 
@@ -1004,4 +1005,42 @@ TEST_CASE("SelfControl: a self bot leaves the player's gear alone unless autoequ
     // The emitter gates every equip intent of the bot logic.
     std::string const em = ReadSourceFile(ModuleDir() / "Bot/BotIntentEmitter.h");
     CHECK(em.find("std::is_same_v<W, EquipItemIntent>") != std::string::npos);
+}
+
+TEST_CASE("Quest routing: active guide Work owns creature kills and one announcement", "[QuestRouting]")
+{
+    Playerbot::GuideView guide;
+    CHECK_FALSE(guide.OwnsWork());
+    guide.active = true;
+    guide.act = Playerbot::GuideAct::Work;
+    CHECK(guide.OwnsWork());
+    guide.allow_native = true;
+    CHECK_FALSE(guide.OwnsWork());
+    guide.allow_native = false;
+    guide.act = Playerbot::GuideAct::Turnin;
+    CHECK_FALSE(guide.OwnsWork());
+
+    std::string const idle = ReadSourceFile(ModuleDir() / "Bot/States/State_Idle.cpp");
+    for (char const* marker : {
+        "const bool guide_owns_work = s.raw().self_bot && guide.OwnsWork();",
+        "if (creature_objective) continue;   // idle:guide_follow is the sole active source of quest kills",
+        "if (!guide_owns_work && hp_above_engage_gate)",
+        "!guide_owns_work &&\n            !_far_travel_objective",
+    })
+    {
+        INFO(marker);
+        CHECK(idle.find(marker) != std::string::npos);
+    }
+
+    std::string const guide_cpp = ReadSourceFile(ModuleDir() / "Bot/Guide/GuideFollower.cpp");
+    CHECK(guide_cpp.find("if (guide && !guide->IsFocus(q.quest_id)) continue;") != std::string::npos);
+    CHECK(guide_cpp.find("if (guide && !guide->IsFocus(q.quest_id)) continue;", guide_cpp.find("bool IsQuestTargetObject("))
+          != std::string::npos);
+    CHECK(guide_cpp.find("if (now - st.announce_at < 5 && !st.announce_queue.empty())") == std::string::npos);
+    CHECK(guide_cpp.find("if (now - st.announce_candidate_at < kStableSec) return;") != std::string::npos);
+    CHECK(guide_cpp.find("if (st.announce_at && now - st.announce_at < kGapSec) return;") != std::string::npos);
+
+    std::string const guide_rules = ReadSourceFile(ModuleDir() / "Bot/States/Rules/GuideRules.cpp");
+    CHECK(guide_rules.find("Guide::IsQuestTargetMob(s.raw(), u.entry, &v)") != std::string::npos);
+    CHECK(guide_rules.find("Guide::IsQuestTargetObject(s.raw(), o.entry, &v)") != std::string::npos);
 }

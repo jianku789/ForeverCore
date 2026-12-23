@@ -15,7 +15,7 @@ enum class GuideAct : uint8
     None = 0,
     Accept,     // take `quest` from npc/object at the goal spot
     Turnin,     // hand in `quest` at npc/object
-    Work,       // kill / collect / use / interact / complete / talk on `quest`: walk to the spots, native questing does the rest
+    Work,       // kill / collect / use / interact / complete / talk on `quest`: the guide owns creature kills; native code handles items and objects
     Goto,       // walk to the spot
     Train,      // class trainer `npc` at the spot: learn everything
     GetFp,      // flight master `npc` at the spot: learn the node
@@ -43,6 +43,7 @@ struct GuideView
 
     bool OfferAllowed(uint32 q) const { return allow_native || std::binary_search(offer_ok.begin(), offer_ok.end(), q); }
     bool IsFocus(uint32 q) const { return std::binary_search(focus.begin(), focus.end(), q); }
+    bool OwnsWork() const { return active && !allow_native && act == GuideAct::Work; }
 
     void reset()
     {

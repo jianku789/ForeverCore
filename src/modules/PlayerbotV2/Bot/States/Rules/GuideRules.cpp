@@ -236,7 +236,7 @@ bool GuideFollowFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView cons
                 if (u.victim != ObjectGuid::Empty && u.victim != s.guid()) continue;   // someone else's fight
                 if (u.level > s.level() + 4u) continue;
                 if (recent_active && u.guid == recent) continue;   // the engage that was just refused
-                if (!Guide::IsQuestTargetMob(s.raw(), u.entry)) continue;
+                if (!Guide::IsQuestTargetMob(s.raw(), u.entry, &v)) continue;
                 float const d = (u.x - bx) * (u.x - bx) + (u.y - by) * (u.y - by);
                 if (d < target_d) { target_d = d; target = &u; }
             }
@@ -250,7 +250,7 @@ bool GuideFollowFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView cons
             for (auto const& o : s.raw().world_objects.nearby_objects)
             {
                 float const d = (o.x - bx) * (o.x - bx) + (o.y - by) * (o.y - by);
-                if (d <= 45.f * 45.f && Guide::IsQuestTargetObject(s.raw(), o.entry))
+                if (d <= 45.f * 45.f && Guide::IsQuestTargetObject(s.raw(), o.entry, &v))
                     return false;   // the native quest_use_go / loot rules take the node
             }
             // Patrol the hotspots.
