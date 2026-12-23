@@ -15,7 +15,16 @@ concurrency:
 
 env:
   CMAKE_BUILD_TYPE: Release
-  OPENSSL_ROOT_DIR: C:/libs/openssl
+  # Runtime/toolchain versions match wow-forever-update-0.1.44/server.
+  MYSQL_VERSION: "8.4.11"
+  MYSQL_ROOT_DIR: C:/libs/mysql-8.4.11-winx64
+  MYSQL_ARCHIVE_URL: https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.11-winx64.zip
+  MYSQL_ARCHIVE_MD5: 2e833921898a9a030ea6bfe81bd811bc
+  MYSQL_LIBMYSQL_SHA256: fd8c1fa3ffda4c5b01081a9c283fe9063cf0ae6f20a980081e9afbdbbded9121
+  OPENSSL_VERSION: "3.6.5"
+  OPENSSL_ROOT_DIR: C:/libs/openssl-3.6.5
+  OPENSSL_INSTALLER_URL: https://slproweb.com/download/Win64OpenSSL-3_6_5.exe
+  OPENSSL_INSTALLER_SHA256: 8b2fcf66088fa0d13fa5729ef374a182adf72edfffde89089b3b1bf48c3f257f
   PACKAGE_NAME: forever-bots-self-windows-x64
 
 jobs:
@@ -30,69 +39,124 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Locate MySQL client runtime
+      - name: Cache MySQL 8.4.11 client and development files
+        id: cache-mysql
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.MYSQL_ROOT_DIR }}
+          key: mysql-${{ env.MYSQL_VERSION }}-winx64-${{ env.MYSQL_ARCHIVE_MD5 }}
+
+      - name: Download and extract MySQL 8.4.11
+        if: ${{ steps.cache-mysql.outputs.cache-hit != 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $mysql = Get-Command mysql.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $mysql) {
-            throw 'mysql.exe was not found on PATH'
+          $archive = Join-Path $env:RUNNER_TEMP "mysql-$env:MYSQL_VERSION-winx64.zip"
+          & curl.exe --fail --location --silent --show-error --retry 3 --retry-delay 5 --output $archive $env:MYSQL_ARCHIVE_URL
+          if ($LASTEXITCODE -ne 0) {
+            throw "MySQL archive download failed with exit code $LASTEXITCODE"
           }
-          $mysqlRoot = Split-Path -Parent (Split-Path -Parent $mysql.Source)
-          $libMySQL = Get-ChildItem -LiteralPath $mysqlRoot -Filter 'libmysql.dll' -File -Recurse -ErrorAction SilentlyContinue |
-            Select-Object -First 1 -ExpandProperty FullName
-          if (-not $libMySQL) {
-            throw "libmysql.dll was not found under $mysqlRoot"
+          $archiveMd5 = (Get-FileHash -LiteralPath $archive -Algorithm MD5).Hash.ToLowerInvariant()
+          if ($archiveMd5 -ne $env:MYSQL_ARCHIVE_MD5) {
+            throw "MySQL archive MD5 mismatch: $archiveMd5"
           }
-          "MYSQL_ROOT_DIR=$mysqlRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Output "MySQL root: $mysqlRoot"
-          Write-Output "MySQL client DLL: $libMySQL"
+          $installParent = Split-Path -Parent $env:MYSQL_ROOT_DIR
+          New-Item -ItemType Directory -Path $installParent -Force | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $installParent -Force
+          if (-not (Test-Path -LiteralPath $env:MYSQL_ROOT_DIR -PathType Container)) {
+            throw "MySQL extraction did not create: $env:MYSQL_ROOT_DIR"
+          }
+          Remove-Item -LiteralPath $archive -Force
+          Write-Output "Extracted MySQL $env:MYSQL_VERSION to $env:MYSQL_ROOT_DIR"
 
-      - name: Get current OpenSSL version
-        id: openssl-info
+      - name: Verify pinned MySQL headers and client library
         shell: pwsh
         run: |
-          $VersionsUrl = "https://api.github.com/repos/slproweb/opensslhashes/contents/win32_openssl_hashes.json"
-          $Headers = @{
-            Accept = "application/vnd.github.raw+json"
-            Authorization = "Bearer ${{ github.token }}"
+          $ErrorActionPreference = 'Stop'
+          $mysqlExe = Join-Path $env:MYSQL_ROOT_DIR 'bin/mysql.exe'
+          $mysqlHeader = Join-Path $env:MYSQL_ROOT_DIR 'include/mysql.h'
+          $mysqlVersionHeader = Join-Path $env:MYSQL_ROOT_DIR 'include/mysql_version.h'
+          $mysqlLib = Join-Path $env:MYSQL_ROOT_DIR 'lib/libmysql.lib'
+          $libMySQL = Join-Path $env:MYSQL_ROOT_DIR 'lib/libmysql.dll'
+          foreach ($path in @($mysqlExe, $mysqlHeader, $mysqlVersionHeader, $mysqlLib, $libMySQL)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Pinned MySQL $env:MYSQL_VERSION is incomplete; missing: $path"
+            }
           }
-          $openSSL = (Invoke-RestMethod $VersionsUrl -Headers $Headers).files.PSObject.Properties |
-            Select-Object -ExpandProperty Value |
-            Where-Object { $_.arch -eq 'INTEL' } |
-            Where-Object { $_.bits -eq '64' } |
-            Where-Object { $_.light -eq $false } |
-            Where-Object { $_.installer -eq 'exe' } |
-            Sort-Object -Descending @{ Expression = { [version]$_.basever } } |
-            Select-Object -First 1
-          if (-not $openSSL) {
-            throw "Could not find a 64-bit full OpenSSL 3.x installer"
+          $definedVersion = Get-Content -LiteralPath $mysqlVersionHeader -Raw
+          if ($definedVersion -notmatch '(?m)^\s*#define\s+MYSQL_VERSION_ID\s+80411\b') {
+            throw "MySQL compile-time version is not 8.4.11 (MYSQL_VERSION_ID 80411)"
           }
-          [System.String]::Format("cache-key=openssl-{0}-win-{1}-{2}", $openSSL.basever, $openSSL.arch, $openSSL.bits) >> $env:GITHUB_OUTPUT
-          [System.String]::Format("url={0}", $openSSL.url) >> $env:GITHUB_OUTPUT
+          $mysqlDllHash = (Get-FileHash -LiteralPath $libMySQL -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($mysqlDllHash -ne $env:MYSQL_LIBMYSQL_SHA256) {
+            throw "MySQL runtime DLL does not match the pinned official 8.4.11 archive: $mysqlDllHash"
+          }
+          $mysqlDllVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($libMySQL).FileVersion
+          if ($mysqlDllVersion -notmatch '^8\.4\.11(?:\.0)?$') {
+            throw "Unexpected libmysql.dll file version: $mysqlDllVersion"
+          }
+          $mysqlVersionOutput = (& $mysqlExe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $mysqlVersionOutput -notmatch '\b8\.4\.11\b') {
+            throw "Unexpected MySQL version output: $mysqlVersionOutput"
+          }
+          Write-Output $mysqlVersionOutput
+          Write-Output "MYSQL_VERSION_ID=80411; libmysql.dll fileVersion=$mysqlDllVersion SHA256=$mysqlDllHash"
 
-      - name: Cache OpenSSL
+      - name: Cache OpenSSL 3.6.5
         id: cache-openssl
         uses: actions/cache@v6
         with:
           path: ${{ env.OPENSSL_ROOT_DIR }}
-          key: ${{ steps.openssl-info.outputs.cache-key }}
+          key: openssl-${{ env.OPENSSL_VERSION }}-win64-${{ env.OPENSSL_INSTALLER_SHA256 }}
 
-      - name: Download and install OpenSSL 3.x
+      - name: Download and install OpenSSL 3.6.5
         if: ${{ steps.cache-openssl.outputs.cache-hit != 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $installer = Join-Path $env:TEMP 'openssl-ci.exe'
-          (New-Object System.Net.WebClient).DownloadFile("${{ steps.openssl-info.outputs.url }}", $installer)
+          & curl.exe --fail --location --silent --show-error --retry 3 --retry-delay 5 --output $installer $env:OPENSSL_INSTALLER_URL
+          if ($LASTEXITCODE -ne 0) {
+            throw "OpenSSL installer download failed with exit code $LASTEXITCODE"
+          }
+          $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($installerHash -ne $env:OPENSSL_INSTALLER_SHA256) {
+            throw "OpenSSL installer SHA256 mismatch: $installerHash"
+          }
           $process = Start-Process -Wait -PassThru -FilePath $installer -ArgumentList "/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/DIR=$env:OPENSSL_ROOT_DIR"
           if ($process.ExitCode -ne 0) {
             throw "OpenSSL installer failed with exit code $($process.ExitCode)"
           }
-          & "$env:OPENSSL_ROOT_DIR/bin/openssl.exe" version
-          if ($LASTEXITCODE -ne 0) {
-            throw "OpenSSL installation check failed"
+          Remove-Item -LiteralPath $installer -Force
+          Write-Output "Installed OpenSSL $env:OPENSSL_VERSION to $env:OPENSSL_ROOT_DIR"
+
+      - name: Verify pinned OpenSSL runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $opensslExe = Join-Path $env:OPENSSL_ROOT_DIR 'bin/openssl.exe'
+          $opensslVersion = (& $opensslExe version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $opensslVersion -notmatch '^OpenSSL 3\.6\.5\b') {
+            throw "Unexpected OpenSSL version output: $opensslVersion"
           }
+          foreach ($relative in @('include/openssl/opensslv.h', 'lib/VC/x64/MD/libcrypto.lib', 'lib/VC/x64/MD/libssl.lib')) {
+            $path = Join-Path $env:OPENSSL_ROOT_DIR $relative
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Pinned OpenSSL $env:OPENSSL_VERSION is incomplete; missing: $path"
+            }
+          }
+          foreach ($name in @('libcrypto-3-x64.dll', 'libssl-3-x64.dll', 'legacy.dll')) {
+            $dll = Join-Path $env:OPENSSL_ROOT_DIR "bin/$name"
+            if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+              throw "Missing pinned OpenSSL runtime DLL: $dll"
+            }
+            $dllVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll).FileVersion
+            if ($dllVersion -notmatch '^3\.6\.5(?:\.0)?$') {
+              throw "OpenSSL runtime DLL version mismatch: $dll ($dllVersion)"
+            }
+            Write-Output "$name fileVersion=$dllVersion"
+          }
+          Write-Output $opensslVersion
 
       - name: Download and install Boost
         id: install-boost
@@ -114,7 +178,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake -G Ninja -S "$env:GITHUB_WORKSPACE" -B "$env:GITHUB_WORKSPACE/build" `
+          $workspace = $env:GITHUB_WORKSPACE
+          $buildDir = Join-Path $workspace 'build'
+          $configureLog = Join-Path $buildDir 'configure-output.log'
+          New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
+          $mysqlRoot = [IO.Path]::GetFullPath($env:MYSQL_ROOT_DIR).Replace('\', '/')
+          $opensslRoot = [IO.Path]::GetFullPath($env:OPENSSL_ROOT_DIR).Replace('\', '/')
+          & cmake -G Ninja -S "$workspace" -B "$buildDir" `
             -DCMAKE_BUILD_TYPE="$env:CMAKE_BUILD_TYPE" `
             -DSERVERS=ON `
             -DSCRIPTS=static `
@@ -126,10 +196,47 @@ jobs:
             -DCOPY_CONF=ON `
             -DEMBED_BUILD_PATHS=OFF `
             -DWITH_WARNINGS=OFF `
-            -DWITH_WARNINGS_AS_ERRORS=OFF
+            -DWITH_WARNINGS_AS_ERRORS=OFF `
+            -DMYSQL_INCLUDE_DIR="$mysqlRoot/include" `
+            -DMYSQL_LIBRARY="$mysqlRoot/lib/libmysql.lib" `
+            -DMYSQL_EXECUTABLE="$mysqlRoot/bin/mysql.exe" `
+            -DOPENSSL_ROOT_DIR="$opensslRoot" 2>&1 | Tee-Object -FilePath $configureLog
           if ($LASTEXITCODE -ne 0) {
             throw "CMake configure failed with exit code $LASTEXITCODE"
           }
+          $configureText = Get-Content -LiteralPath $configureLog -Raw
+          if ($configureText -notmatch 'Found MySQL version: "8\.4\.11"') {
+            throw 'CMake did not select the pinned MySQL 8.4.11 headers'
+          }
+          if ($configureText -notmatch 'found suitable version "3\.6\.5"') {
+            throw 'CMake did not select the pinned OpenSSL 3.6.5 libraries'
+          }
+
+          # Fail before the compile if CMake resolved any dependency outside the pinned toolchains.
+          $cache = @{}
+          foreach ($line in Get-Content -LiteralPath (Join-Path $buildDir 'CMakeCache.txt')) {
+            if ($line -match '^([^=/][^=]*):[^=]*=(.*)$') {
+              $cache[$Matches[1]] = $Matches[2]
+            }
+          }
+          $expectedPaths = [ordered]@{
+            MYSQL_INCLUDE_DIR = "$mysqlRoot/include"
+            MYSQL_LIBRARY = "$mysqlRoot/lib/libmysql.lib"
+            MYSQL_EXECUTABLE = "$mysqlRoot/bin/mysql.exe"
+            OPENSSL_ROOT_DIR = $opensslRoot
+            OPENSSL_INCLUDE_DIR = "$opensslRoot/include"
+          }
+          foreach ($entry in $expectedPaths.GetEnumerator()) {
+            if (-not $cache.ContainsKey($entry.Key)) {
+              throw "CMakeCache is missing $($entry.Key)"
+            }
+            $actual = [IO.Path]::GetFullPath([string]$cache[$entry.Key]).TrimEnd('\')
+            $expected = [IO.Path]::GetFullPath([string]$entry.Value).TrimEnd('\')
+            if ($actual -ne $expected) {
+              throw "$($entry.Key) resolved to $actual instead of $expected"
+            }
+          }
+          Write-Output "Pinned toolchains selected: MySQL $env:MYSQL_VERSION at $mysqlRoot; OpenSSL $env:OPENSSL_VERSION at $opensslRoot"
 
       - name: Build worldserver
         env:
@@ -165,29 +272,47 @@ jobs:
             Copy-Item -LiteralPath $source -Destination $packageRoot
           }
 
-          # MySQL client library and OpenSSL runtime, matching the repository's Win x64 build.
-          $libMySQL = Get-ChildItem -LiteralPath $env:MYSQL_ROOT_DIR -Filter 'libmysql.dll' -File -Recurse |
-            Select-Object -First 1 -ExpandProperty FullName
-          if (-not $libMySQL) {
-            throw "Missing MySQL client library under: $env:MYSQL_ROOT_DIR"
-          }
-          Copy-Item -LiteralPath $libMySQL -Destination $packageRoot
-
-          $mysqlSslDlls = Get-ChildItem -Path (Join-Path $env:MYSQL_ROOT_DIR 'bin') -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like 'libcrypto*.dll' -or $_.Name -like 'libssl*.dll' }
-          foreach ($dll in $mysqlSslDlls) {
-            Copy-Item -LiteralPath $dll.FullName -Destination $packageRoot -Force
-          }
-
-          $opensslDlls = Get-ChildItem -Path (Join-Path $env:OPENSSL_ROOT_DIR 'bin') -File |
-            Where-Object { $_.Name -like 'libcrypto*.dll' -or $_.Name -like 'libssl*.dll' -or $_.Name -like 'legacy*.dll' }
-          foreach ($dll in $opensslDlls) {
-            Copy-Item -LiteralPath $dll.FullName -Destination $packageRoot -Force
-          }
-          foreach ($pattern in @('libcrypto*.dll', 'libssl*.dll')) {
-            if (-not (Get-ChildItem -Path $packageRoot -Filter $pattern -File)) {
-              throw "Missing OpenSSL runtime DLL matching $pattern"
+          # Runtime DLLs pinned to the exact versions shipped in wow-forever-update-0.1.44:
+          # MySQL client 8.4.11 and OpenSSL 3.6.5 (no OpenSSL 4 runtime).
+          $runtimeFiles = @(
+            [pscustomobject]@{
+              Name = 'libmysql.dll'
+              Source = Join-Path $env:MYSQL_ROOT_DIR 'lib/libmysql.dll'
+              Version = $env:MYSQL_VERSION
+            },
+            [pscustomobject]@{
+              Name = 'libcrypto-3-x64.dll'
+              Source = Join-Path $env:OPENSSL_ROOT_DIR 'bin/libcrypto-3-x64.dll'
+              Version = $env:OPENSSL_VERSION
+            },
+            [pscustomobject]@{
+              Name = 'libssl-3-x64.dll'
+              Source = Join-Path $env:OPENSSL_ROOT_DIR 'bin/libssl-3-x64.dll'
+              Version = $env:OPENSSL_VERSION
+            },
+            [pscustomobject]@{
+              Name = 'legacy.dll'
+              Source = Join-Path $env:OPENSSL_ROOT_DIR 'bin/legacy.dll'
+              Version = $env:OPENSSL_VERSION
             }
+          )
+          foreach ($runtimeFile in $runtimeFiles) {
+            if (-not (Test-Path -LiteralPath $runtimeFile.Source -PathType Leaf)) {
+              throw "Missing pinned runtime DLL: $($runtimeFile.Source)"
+            }
+            $destination = Join-Path $packageRoot $runtimeFile.Name
+            Copy-Item -LiteralPath $runtimeFile.Source -Destination $destination
+            $copiedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($destination).FileVersion
+            if ($copiedVersion -notmatch "^$([regex]::Escape($runtimeFile.Version))(?:\.0)?$") {
+              throw "Packaged $($runtimeFile.Name) has unexpected file version: $copiedVersion"
+            }
+            Write-Output "Runtime $($runtimeFile.Name) fileVersion=$copiedVersion"
+          }
+
+          $expectedDlls = @('legacy.dll', 'libcrypto-3-x64.dll', 'libmysql.dll', 'libssl-3-x64.dll', 'openssl_ed25519.dll') | Sort-Object
+          $packagedDlls = @(Get-ChildItem -LiteralPath $packageRoot -Filter '*.dll' -File | Select-Object -ExpandProperty Name | Sort-Object)
+          if (Compare-Object -ReferenceObject $expectedDlls -DifferenceObject $packagedDlls) {
+            throw "Unexpected package DLL set: $($packagedDlls -join ', ')"
           }
 
           # Server config template and module configs copied by the worldserver POST_BUILD step.
@@ -249,6 +374,7 @@ jobs:
 
           本压缩包只包含 worldserver 及其 PlayerbotV2/LazyKey 相关文件，不包含 bnetserver、
           auth/characters/world 的完整 TDB 数据库，也不包含通用的 Linux 服务端。
+          随包运行库固定为 MySQL 客户端 8.4.11 和 OpenSSL 3.6.5，与 wow-forever-update-0.1.44 对齐。
 
           包含内容
           --------
@@ -279,7 +405,7 @@ jobs:
 
           CI 构建参数：CMAKE_BUILD_TYPE=Release, SERVERS=ON, SCRIPTS=static, TOOLS=OFF,
           BUILD_TESTING=OFF, BUILD_PLAYERBOT_V2=ON, BUILD_LAZY_KEY=ON, PLAYERBOT_V2_HIRE=ON,
-          COPY_CONF=ON, EMBED_BUILD_PATHS=OFF。
+          COPY_CONF=ON, EMBED_BUILD_PATHS=OFF；MySQL=8.4.11，OpenSSL=3.6.5。
           '@
           $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           $readme = $readme.Replace('@COMMIT_SHA@', $env:GITHUB_SHA)
@@ -345,6 +471,7 @@ jobs:
           - 提交：``$env:GITHUB_SHA``
           - 工作流：[$env:GITHUB_RUN_ID]($runUrl)
           - 配置：Release / MSVC x64 / SCRIPTS=static / BUILD_PLAYERBOT_V2=ON / BUILD_LAZY_KEY=ON / TOOLS=OFF
+          - 固定运行库：MySQL 客户端 $env:MYSQL_VERSION / OpenSSL $env:OPENSSL_VERSION
 
           ### 下载与校验
 
