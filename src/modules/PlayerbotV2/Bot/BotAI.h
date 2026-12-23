@@ -475,6 +475,12 @@ public:
     void   set_pending_quest_accept_at_ms(uint32 v) { pending_quest_accept_at_ms_ = v; }
     uint32 pending_quest_turnin_at_ms() const { return pending_quest_turnin_at_ms_; }
     void   set_pending_quest_turnin_at_ms(uint32 v) { pending_quest_turnin_at_ms_ = v; }
+    // Companion quests have their own dialog pauses. Sharing the slots above
+    // let an empty companion list clear a self-bot's pending turn-in every tick.
+    uint32 pending_companion_quest_accept_at_ms() const { return pending_companion_quest_accept_at_ms_; }
+    void   set_pending_companion_quest_accept_at_ms(uint32 v) { pending_companion_quest_accept_at_ms_ = v; }
+    uint32 pending_companion_quest_turnin_at_ms() const { return pending_companion_quest_turnin_at_ms_; }
+    void   set_pending_companion_quest_turnin_at_ms(uint32 v) { pending_companion_quest_turnin_at_ms_ = v; }
 
     // Vendor-open hesitation slot.
     uint32 pending_vendor_visit_at_ms() const { return pending_vendor_visit_at_ms_; }
@@ -3878,6 +3884,8 @@ private:
     // afterwards.
     uint32         pending_quest_accept_at_ms_ = 0;
     uint32         pending_quest_turnin_at_ms_ = 0;
+    uint32         pending_companion_quest_accept_at_ms_ = 0;
+    uint32         pending_companion_quest_turnin_at_ms_ = 0;
     // Vendor-open hesitation: real players stand at a vendor for 1–3s
     // (opening the window, scrolling, scanning for repair widget) before
     // any sell-trash / repair clicks land. Without this every bot in a

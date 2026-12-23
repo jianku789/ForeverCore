@@ -557,6 +557,26 @@ TEST_CASE("Quest routing: creature givers come from the dedicated index", "[Ques
     CHECK(body(far_travel, "bool FarSameMapTravelGate(").find("combat.nearby_friends") == std::string::npos);
 }
 
+TEST_CASE("Quest dialog pauses: companion rules keep their own slots", "[QuestRouting]")
+{
+    std::string const companion = ReadSourceFile(ModuleDir() / "Bot/States/Rules/CompanionQuestRules.cpp");
+    CHECK(companion.find("pending_quest_accept_at_ms") == std::string::npos);
+    CHECK(companion.find("pending_quest_turnin_at_ms") == std::string::npos);
+    for (char const* slot : { "pending_companion_quest_accept_at_ms", "pending_companion_quest_turnin_at_ms" })
+    {
+        INFO(slot);
+        CHECK(companion.find(slot) != std::string::npos);
+    }
+
+    std::string const bot_ai = ReadSourceFile(ModuleDir() / "Bot/BotAI.h");
+    for (char const* slot : { "pending_quest_accept_at_ms_", "pending_quest_turnin_at_ms_",
+                              "pending_companion_quest_accept_at_ms_", "pending_companion_quest_turnin_at_ms_" })
+    {
+        INFO(slot);
+        CHECK(bot_ai.find(slot) != std::string::npos);
+    }
+}
+
 TEST_CASE("SelfControl: every idle rule prefix still names a rule in the source", "[SelfControl]")
 {
     // An upstream rename would silently ungate a rule. Collect the rule names the module uses and the prefixes the map tests.
