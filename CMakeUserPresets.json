@@ -10,12 +10,13 @@
       "cacheVariables": {
         "BOOST_ROOT": "D:/Libraries/boost_1_93_0",
         "OPENSSL_ROOT_DIR": "D:/Libraries/openssl-3.6.5",
-        "MYSQL_INCLUDE_DIR": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/include",
-        "MYSQL_LIBRARY": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/lib/libmysql.lib",
-        "MYSQL_EXECUTABLE": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/bin/mysql.exe",
+        "MYSQL_INCLUDE_DIR": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_server/mysql/include",
+        "MYSQL_LIBRARY": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_server/mysql/lib/libmysql.lib",
+        "MYSQL_EXECUTABLE": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_server/mysql/bin/mysql.exe",
         "SERVERS": "1",
         "SCRIPTS": "static",
         "BUILD_PLAYERBOT_V2": "1",
+        "BUILD_REGISTER_PANEL": "1",
         "TOOLS": "0"
       },
       "architecture": {
@@ -32,12 +33,13 @@
       "cacheVariables": {
         "BOOST_ROOT": "D:/Libraries/boost_1_93_0",
         "OPENSSL_ROOT_DIR": "D:/Libraries/openssl-3.6.5",
-        "MYSQL_INCLUDE_DIR": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/include",
-        "MYSQL_LIBRARY": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/lib/libmysql.lib",
-        "MYSQL_EXECUTABLE": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_client/mysql/bin/mysql.exe",
+        "MYSQL_INCLUDE_DIR": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_server/mysql/include",
+        "MYSQL_LIBRARY": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_server/mysql/lib/libmysql.lib",
+        "MYSQL_EXECUTABLE": "D:/code/Karrz-playerbots-wow-forever/Karrz-playerbots-wow-forever_server/mysql/bin/mysql.exe",
         "SERVERS": "1",
         "SCRIPTS": "static",
         "BUILD_PLAYERBOT_V2": "1",
+        "BUILD_REGISTER_PANEL": "1",
         "TOOLS": "0"
       },
       "architecture": {

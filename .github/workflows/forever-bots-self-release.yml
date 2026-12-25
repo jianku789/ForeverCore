@@ -262,6 +262,7 @@ jobs:
             -DBUILD_TESTING=OFF `
             -DBUILD_PLAYERBOT_V2=ON `
             -DBUILD_LAZY_KEY=ON `
+            -DBUILD_REGISTER_PANEL=ON `
             -DPLAYERBOT_V2_HIRE=ON `
             -DCOPY_CONF=ON `
             -DEMBED_BUILD_PATHS=OFF `
