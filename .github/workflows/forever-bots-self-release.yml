@@ -36,8 +36,78 @@ jobs:
       - name: Checkout forever-bots-self
         uses: actions/checkout@v7
         with:
-          fetch-depth: 1
+          fetch-depth: 2
           persist-credentials: false
+
+      - name: Collect SQL files added by this push
+        shell: pwsh
+        env:
+          EVENT_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $currentRef = if ([string]::IsNullOrWhiteSpace($env:GITHUB_SHA)) { 'HEAD' } else { $env:GITHUB_SHA.Trim() }
+          $currentLines = @(& git rev-parse --verify --quiet "${currentRef}^{commit}" 2>$null)
+          if ($LASTEXITCODE -ne 0 -or $currentLines.Count -eq 0) {
+            throw 'Could not resolve the checked-out commit'
+          }
+          $current = $currentLines[0].Trim()
+          $base = $env:EVENT_BEFORE_SHA
+          if ([string]::IsNullOrWhiteSpace($base) -or $base -match '^0+$' -or $base -eq $current) {
+            $parentLines = @(& git rev-parse --verify --quiet "${current}^" 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $parentLines.Count -gt 0) {
+              $base = $parentLines[0].Trim()
+              Write-Output "SQL diff base (parent commit): $base"
+            }
+            else {
+              $base = $null
+              Write-Output 'No parent commit is available; SQL additions cannot be diffed.'
+            }
+          }
+          else {
+            Write-Output "SQL diff base (push event before): $base"
+          }
+
+          $addedSql = @()
+          if ($base) {
+            & git cat-file -e "${base}^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Output "Base commit $base is not local; fetching it."
+              & git fetch --no-tags --depth=1 origin $base
+              if ($LASTEXITCODE -ne 0) {
+                $fallbackLines = @(& git rev-parse --verify --quiet "${current}^" 2>$null)
+                if ($LASTEXITCODE -eq 0 -and $fallbackLines.Count -gt 0) {
+                  $base = $fallbackLines[0].Trim()
+                  Write-Warning "Could not fetch $($env:EVENT_BEFORE_SHA); using parent $base as SQL diff base."
+                }
+                else {
+                  throw "Could not fetch SQL diff base $($env:EVENT_BEFORE_SHA)"
+                }
+              }
+            }
+            $addedSql = @(& git -c core.quotePath=false diff --name-only --diff-filter=A --no-renames $base $current -- '*.sql' |
+              Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+              ForEach-Object { [string]$_ } |
+              Sort-Object -Unique)
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not list SQL additions in $base..$current"
+            }
+          }
+
+          $manifestPath = Join-Path $env:RUNNER_TEMP 'forever-bots-added-sql.json'
+          ConvertTo-Json -InputObject @($addedSql) |
+            Set-Content -LiteralPath $manifestPath -Encoding utf8
+          "ADDED_SQL_MANIFEST=$manifestPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ADDED_SQL_COUNT=$($addedSql.Count)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          if ($addedSql.Count -eq 0) {
+            Write-Output "No .sql files were added in this build range (${base}..${current})."
+          }
+          else {
+            Write-Output "SQL files added in this build range (${base}..${current}):"
+            foreach ($file in $addedSql) {
+              Write-Output "  + $file"
+            }
+          }
 
       - name: Cache MySQL 8.4.11 client and development files
         id: cache-mysql
@@ -350,6 +420,45 @@ jobs:
             throw 'No PlayerbotV2 migrations found'
           }
 
+          # SQL files newly added by the commits in this push range (or by HEAD for manual runs).
+          # Files under sql/ keep their repository-relative path; SQL from elsewhere goes under sql/commit/.
+          $manifestPath = $env:ADDED_SQL_MANIFEST
+          if ([string]::IsNullOrWhiteSpace($manifestPath) -or
+              -not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            throw "Missing added-SQL manifest: $manifestPath"
+          }
+          $addedSql = @((Get-Content -LiteralPath $manifestPath -Raw) |
+            ConvertFrom-Json |
+            ForEach-Object { [string]$_ })
+          foreach ($repoPath in $addedSql) {
+            if ([IO.Path]::IsPathRooted($repoPath) -or
+                $repoPath.Contains('\') -or
+                $repoPath.Contains(':') -or
+                $repoPath -match '(^|/)\.\.?(/|$)' -or
+                [IO.Path]::GetExtension($repoPath) -ine '.sql') {
+              throw "Invalid added SQL path in manifest: $repoPath"
+            }
+            $source = Join-Path $workspace $repoPath
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+              throw "Added SQL file is missing from the checkout: $repoPath"
+            }
+            $relativePackagePath = if ($repoPath.StartsWith('sql/', [StringComparison]::OrdinalIgnoreCase)) {
+              $repoPath
+            }
+            else {
+              "sql/commit/$repoPath"
+            }
+            $destination = Join-Path $packageRoot $relativePackagePath
+            New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+            Copy-Item -LiteralPath $source -Destination $destination -Force
+            if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne
+                (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash) {
+              throw "Copied SQL file differs from its source: $repoPath"
+            }
+            Write-Output "Added SQL packaged: $relativePackagePath"
+          }
+          Write-Output "Packaged $($addedSql.Count) SQL file(s) added by this build range."
+
           # Client add-ons maintained by this branch.
           $addonsDir = Join-Path $packageRoot 'AddOns'
           New-Item -ItemType Directory -Path $addonsDir -Force | Out-Null
@@ -384,6 +493,8 @@ jobs:
           AddOns\                                  ForeverBots 及同仓辅助插件、LazyKey
           sql\playerbot_shared\                    共享库 playerbot 的初始 schema + data（仅首次）
           sql\playerbot_v2\                        模块启动时自动应用的迁移（源码级新迁移需要时同步）
+          sql\<仓库相对路径>.sql                  本次构建范围新增的 SQL（原样保留仓库相对路径）
+          sql\commit\<仓库相对路径>.sql           位于仓库 sql\ 之外的新增 SQL
           docs\INSTALL.md                           模块安装与配置说明
 
           使用前请先备份数据库、旧的可执行文件和配置。建议把压缩包解压到固定目录，例如
@@ -398,6 +509,9 @@ jobs:
                mysql -u<user> -p < sql\playerbot_shared\playerbot_shared_schema.sql
                mysql -u<user> -p playerbot < sql\playerbot_shared\playerbot_shared_data.sql
              模块的 playerbot_v2 迁移会在启动时自动应用；完整安装步骤见 docs\INSTALL.md。
+             本次构建范围新增加的 SQL 共 @ADDED_SQL_COUNT@ 个，放在 sql\ 下（不属于标准 sql\
+             路径的放在 sql\commit\ 下）。它们不会自动导入，请按目录或文件内容确认 auth、
+             characters、world 或 hotfixes 目标库，备份后按文件名顺序手动执行。
           4. 将 AddOns 下的文件夹复制到客户端对应的 Interface\AddOns 目录（例如
              _forever_\Interface\AddOns）；文件夹名称保持不变。ForeverBots 可与 ForeverBotsLang 配合，
              其余插件是同仓提供的辅助/可选插件。
@@ -412,6 +526,7 @@ jobs:
           $readme = $readme.Replace('@REF_NAME@', $env:GITHUB_REF_NAME)
           $readme = $readme.Replace('@RUN_URL@', $runUrl)
           $readme = $readme.Replace('@BUILD_TIME@', (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss'))
+          $readme = $readme.Replace('@ADDED_SQL_COUNT@', [string]$addedSql.Count)
           Set-Content -LiteralPath (Join-Path $packageRoot 'README.txt') -Value $readme -Encoding utf8
 
           # Verify the staged server can load its DLLs and run its built-in version check.
@@ -472,6 +587,7 @@ jobs:
           - 工作流：[$env:GITHUB_RUN_ID]($runUrl)
           - 配置：Release / MSVC x64 / SCRIPTS=static / BUILD_PLAYERBOT_V2=ON / BUILD_LAZY_KEY=ON / TOOLS=OFF
           - 固定运行库：MySQL 客户端 $env:MYSQL_VERSION / OpenSSL $env:OPENSSL_VERSION
+          - 新增 SQL：本次构建范围新增 $env:ADDED_SQL_COUNT 个，已按仓库相对路径收入包内 ``sql\``（仓库 ``sql\`` 外的文件收入 ``sql\commit\``）
 
           ### 下载与校验
 
